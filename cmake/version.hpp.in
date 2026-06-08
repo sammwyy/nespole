@@ -1,0 +1,3 @@
+#pragma once
+
+#define NESPOLE_VERSION "@NESPOLE_VERSION@"
