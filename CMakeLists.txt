@@ -24,3 +24,6 @@ configure_file(cmake/version.hpp.in generated/version.hpp @ONLY)
 
 add_subdirectory(core)
 nespole_warnings(nespole_core)
+
+add_subdirectory(mappers)
+nespole_warnings(nespole_mappers)
