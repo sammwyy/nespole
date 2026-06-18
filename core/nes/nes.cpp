@@ -1,0 +1,371 @@
+#include "nes/nes.hpp"
+
+#include <algorithm>
+
+namespace nespole::nes {
+
+bool Nes::load_rom(std::span<const std::uint8_t> image, std::string& error) {
+    return load_patched_rom(image, {}, error);
+}
+
+bool Nes::load_patched_rom(std::span<const std::uint8_t> image, std::span<const std::uint8_t> original,
+                           std::string& error) {
+    if (!swap_cartridge(image, original, error)) return false;
+    power_console();
+    return true;
+}
+
+bool Nes::swap_cartridge(std::span<const std::uint8_t> image, std::string& error) {
+    return swap_cartridge(image, {}, error);
+}
+
+bool Nes::swap_cartridge(std::span<const std::uint8_t> image, std::span<const std::uint8_t> original,
+                         std::string& error) {
+    if (model_ == ConsoleModel::NES_PAL) {
+        error = "PAL timing is not supported yet";
+        return false;
+    }
+    const auto parsed = parse_rom_header(image);
+    const auto* header = std::get_if<RomHeader>(&parsed);
+    if (header && VsSystem::is_dual(*header)) {
+        error = "VS DualSystem is not supported yet";
+        return false;
+    }
+    if (!cart_.load(image, error, original)) return false;
+    constexpr unsigned decimal_famiclone = 3;
+    cpu_.set_decimal_enabled(header->format == RomFormat::Nes2 && header->console == RomConsole::Extended &&
+                             header->extended_console_type == decimal_famiclone);
+    vs_.configure(*header);
+    ppu_.profile_ = vs_.ppu_profile();
+    rom_identity_ = 14695981039346656037ull;
+    for (auto byte : image) rom_identity_ = (rom_identity_ ^ byte) * 1099511628211ull;
+    return true;
+}
+
+std::size_t Nes::battery_file_size() const {
+    return cart_.memory_.battery_file_size();
+}
+
+std::size_t Nes::battery_file_read_limit() const {
+    return cart_.memory_.battery_file_read_limit();
+}
+
+std::optional<std::uint64_t> Nes::battery_file_rom_key() const {
+    if (cart_.memory_.bytes(MemoryRegion::PrgFlash).empty()) return std::nullopt;
+    return rom_identity_;
+}
+
+bool Nes::is_legacy_raw_battery_file(std::span<const std::uint8_t> bytes) const {
+    return cart_.memory_.is_legacy_raw_battery_file(bytes);
+}
+
+std::vector<std::uint8_t> Nes::save_battery_file() const {
+    return cart_.memory_.save_battery();
+}
+
+bool Nes::load_battery_file(std::span<const std::uint8_t> bytes) {
+    if (!cart_.memory_.load_battery(bytes)) return false;
+    cart_.board_->battery_loaded(cart_.memory_);
+    return true;
+}
+
+std::span<const std::uint8_t> Nes::battery_ram() const {
+    return cart_.memory_.bytes(MemoryRegion::PrgNvram);
+}
+
+bool Nes::load_battery(std::span<const std::uint8_t> bytes) {
+    auto ram = cart_.memory_.writable_bytes(MemoryRegion::PrgNvram);
+    if (ram.empty() || bytes.size() != ram.size()) return false;
+    std::copy(bytes.begin(), bytes.end(), ram.begin());
+    cart_.board_->battery_loaded(cart_.memory_);
+    return true;
+}
+
+void Nes::power() {
+    if (!cart_.loaded()) return;
+    cart_.power();
+    power_console();
+}
+
+void Nes::power_console() {
+    ram_.fill(0);
+    input_.fill(0);
+    latched_input_.fill(0);
+    shift_delay_.fill(0);
+    vs_.power();
+    ppu_.power();
+    apu_.power();
+    cpu_.power();
+    cycles_ = 0;
+    dma_page_ = data_bus_ = internal_bus_ = 0;
+    strobe_ = strobed_ = nmi_line_ = nmi_pending_ = dma_pending_ = false;
+    if (cart_.board_ && cart_.board_->inhibit_frame_irq_on_power())
+        apu_.write(0x4017, 0x40, cycles_);
+    cpu_.reset(*this);
+    if (const auto entry = cart_.board_->power_on_entry()) cpu_.pc = *entry;
+    if (const auto entry = cart_.board_->power_on_cpu(ram_)) cpu_.pc = *entry;
+}
+
+void Nes::reset() {
+    if (!cart_.loaded()) return;
+    cart_.reset();
+    vs_.reset();
+    ppu_.reset();
+    apu_.reset(cart_.board_->inhibit_frame_irq_on_power());
+    dma_pending_ = nmi_line_ = nmi_pending_ = false;
+    cpu_.reset(*this);
+}
+
+void Nes::step_cpu() {
+    if (cart_.board_->take_reset_request()) reset();
+    else cpu_.step(*this);
+}
+
+void Nes::run_frame(const InstructionHook& before_instruction) {
+    apu_.samples.clear();
+    if (!cart_.loaded()) return;
+    const auto frame = ppu_.frames;
+    while (ppu_.frames == frame) {
+        if (before_instruction && !before_instruction(debug_state())) break;
+        step_cpu();
+    }
+}
+
+void Nes::step(Step unit) {
+    if (unit == Step::Frame) { run_frame(); return; }
+    apu_.samples.clear();
+    if (!cart_.loaded()) return;
+    const auto line = ppu_.scanline;
+    do { step_cpu(); } while (unit == Step::Scanline && ppu_.scanline == line);
+}
+
+std::uint8_t Nes::debug_read(MemorySpace space, std::uint32_t address) const {
+    switch (space) {
+    case MemorySpace::Cpu: return peek(address);
+    case MemorySpace::Oam: return ppu_.oam_[address & 255];
+    case MemorySpace::Palette: return ppu_.palette_[ppu_.palette_index(address)];
+    case MemorySpace::Wram: return ram_[address & 0x7ff];
+    case MemorySpace::Aram: return 0;
+    case MemorySpace::Ppu:
+        address &= 0x3fff;
+        if (address < 0x2000) return cart_.peek_chr(address, ppu_.ciram_);
+        if (address < 0x3f00) return cart_.read_nametable(address, ppu_.ciram_);
+        return ppu_.palette_[ppu_.palette_index(address)];
+    }
+    return 0;
+}
+
+bool Nes::debug_write(MemorySpace space, std::uint32_t address, std::uint8_t value) {
+    if (!cart_.loaded()) return false;
+    switch (space) {
+    case MemorySpace::Cpu:
+        if (address < 0x2000 && !cart_.overrides_cpu_ram(address)) ram_[address & 0x7ff] = value;
+        else if (address > 0xffff || (address >= 0x2000 && address < 0x4020) ||
+                 !cart_.write_ram(address, value)) return false;
+        break;
+    case MemorySpace::Oam: ppu_.oam_[address & 255] = value; break;
+    case MemorySpace::Wram: ram_[address & 0x7ff] = value; break;
+    case MemorySpace::Aram: return false;
+    case MemorySpace::Palette: ppu_.palette_[ppu_.palette_index(address)] = value & 63; break;
+    case MemorySpace::Ppu:
+        address &= 0x3fff;
+        if (address < 0x2000) return cart_.write_pattern(address, value, ppu_.ciram_);
+        if (address < 0x3f00) return cart_.write_nametable(address, value, ppu_.ciram_);
+        else ppu_.palette_[ppu_.palette_index(address)] = value & 63;
+        break;
+    }
+    return true;
+}
+
+unsigned Nes::mapper() const { return cart_.mapper_; }
+std::array<unsigned, 4> Nes::prg_banks() const {
+    std::array<unsigned, 4> result{};
+    if (cart_.loaded()) {
+        for (unsigned i = 0; i < result.size(); ++i) {
+            const auto mapping = cart_.board_->cpu_mapping(0x8000 + i * 0x2000, cart_.memory_, MemoryOperation::Read);
+            if (mapping.region == MemoryRegion::PrgRom || mapping.region == MemoryRegion::PrgFlash ||
+                mapping.region == MemoryRegion::PrgDram)
+                result[i] = mapping.offset / 0x2000;
+        }
+    }
+    return result;
+}
+VideoDebug Nes::video_debug() const {
+    const auto t = ppu_.t_;
+    return {unsigned((t & 31) * 8 + ppu_.fine_x_ + ((t & 0x400) ? 256 : 0)),
+            unsigned(((t >> 5) & 31) * 8 + ((t >> 12) & 7) + ((t & 0x800) ? 240 : 0)),
+            ppu_.ctrl_ & 16 ? 0x1000u : 0u};
+}
+std::uint32_t Nes::palette_color(std::uint8_t index) const { return ppu_.rgb(index); }
+
+std::array<AudioChannel, 8> Nes::audio_channels() const {
+    const auto a = apu_.channels();
+    return {a[0],a[1],a[2],a[3],a[4]};
+}
+
+void Nes::set_input(unsigned port, std::uint16_t buttons) {
+    if (port < input_.size()) input_[port] = buttons;
+}
+
+DebugState Nes::debug_state() const {
+    return {cpu_.pc, cpu_.a, cpu_.x, cpu_.y, cpu_.sp, cpu_.p, cycles_, ppu_.frames, ppu_.scanline, ppu_.dot};
+}
+
+std::uint8_t Nes::controller(unsigned port) const {
+    if (vs_.active()) return vs_.controller(port, latched_input_[port] & 1);
+    const auto open_bus = cart_.cpu_open_bus(data_bus_) & 0xe0 & ~cart_.expansion_port_driven_bits(port);
+    return open_bus | (latched_input_[port] & 1) | cart_.expansion_port_read(port);
+}
+
+std::uint8_t Nes::peek(std::uint32_t a) const {
+    a &= 0xffff;
+    if (a < 0x2000)
+        return cart_.overrides_cpu_ram(a) ? cart_.peek_cpu(a).resolve(cart_.cpu_open_bus(data_bus_)) : ram_[a & 0x7ff];
+    if (a < 0x4000)
+        return ppu_.peek(cart_.board_ && cart_.board_->extended_ppu_register(a) ? 0 : a & 7);
+    if (a == 0x4015) return apu_.status(internal_bus_);
+    if (a == 0x4016 || a == 0x4017) return controller(a - 0x4016);
+    if (vs_.active()) {
+        if (const auto value = vs_.peek_protection(a)) return *value;
+    }
+    return cart_.peek_cpu(a).resolve(cart_.cpu_open_bus(data_bus_));
+}
+
+void Nes::tick_ppu(bool sample_nmi) {
+    ppu_.tick(cart_);
+    if (!sample_nmi) return;
+    const auto line = ppu_.nmi();
+    if (line && !nmi_line_) nmi_pending_ = true;
+    nmi_line_ = line;
+}
+
+void Nes::finish_cycle(std::uint16_t address, std::optional<CpuBusWrite> write) {
+    tick_ppu(true);
+    for (unsigned port = 0; port < input_.size(); ++port) {
+        if (strobe_) shift_delay_[port] = 0;
+        else if (shift_delay_[port] && !--shift_delay_[port])
+            latched_input_[port] = (latched_input_[port] >> 1) | 128;
+    }
+    if (!(cycles_ & 1) && strobe_ && !strobed_) {
+        latched_input_ = vs_.route(input_);
+        strobed_ = true;
+    }
+    apu_.tick(cycles_);
+    cart_.clock_m2(cycles_, address);
+    if (apu_.sample_due()) apu_.mix(cart_.sample_audio(), cart_.console_audio_enabled(), cart_.apu_audio_enabled());
+    if (cycle_hook_) cycle_hook_(cycles_, mapper_irq(), write);
+    ++cycles_;
+}
+
+std::uint8_t Nes::bus_read(std::uint16_t a, BusSource source, std::uint16_t halted) {
+    tick_ppu();
+    tick_ppu();
+    const auto cpu_address = source == BusSource::Cpu ? a : halted;
+    const auto reg = a & 31;
+    const bool active = cpu_address >= 0x4000 && cpu_address < 0x4020;
+    const bool extended_ppu = a >= 0x2000 && a < 0x4000 && cart_.board_ &&
+                              cart_.board_->extended_ppu_register(a);
+    const auto old_internal = internal_bus_;
+    CpuBusValue cart_data;
+    if (a < 0x2000)
+        data_bus_ = cart_.overrides_cpu_ram(a)
+            ? cart_.read_cpu(a, data_bus_).resolve(cart_.cpu_open_bus(data_bus_)) : ram_[a & 0x7ff];
+    else if (a < 0x4000) {
+        data_bus_ = ppu_.read(extended_ppu ? 0 : a & 7);
+        if (a == 0x2002) cart_.ppu_status_read(data_bus_);
+        if (!extended_ppu && ppu_.scanline == 241 && ppu_.dot <= 3 && (a & 7) == 2)
+            nmi_pending_ = false;
+    } else if (a >= 0x4020) {
+        const auto protection = vs_.active() ? vs_.read_protection(a) : std::nullopt;
+        cart_data = protection ? CpuBusValue{*protection, 0xff} : cart_.read_cpu(a, data_bus_);
+        data_bus_ = cart_data.resolve(cart_.cpu_open_bus(data_bus_));
+    } else data_bus_ = cart_.cpu_open_bus(data_bus_);
+    auto value = data_bus_;
+    if (active && reg == 0x15) {
+        const auto status = apu_.read_status(old_internal);
+        if (source != BusSource::Dmc) value = internal_bus_ = status;
+    } else if (active && (reg == 0x16 || reg == 0x17)) {
+        const auto port = reg - 0x16;
+        shift_delay_[port] = 2;
+        strobed_ = false;
+        if (source == BusSource::Oam && a >= 0x8000) data_bus_ = cart_data.resolve(controller(port));
+        else if (source != BusSource::Oam || a >= 0x4000) data_bus_ = controller(port);
+        if ((source != BusSource::Oam || a >= 0x4000) && cart_.board_)
+            cart_.board_->expansion_port_read_strobe(port);
+        if (source != BusSource::Dmc) value = data_bus_;
+        internal_bus_ = data_bus_;
+    } else internal_bus_ = data_bus_;
+    finish_cycle(a);
+    if (!extended_ppu && a >= 0x2000 && a < 0x4000 && (a & 7) == 2)
+        internal_bus_ = data_bus_ = value = ppu_.finish_status_read(value);
+    return value;
+}
+
+void Nes::bus_write(std::uint16_t a, std::uint8_t value) {
+    tick_ppu();
+    tick_ppu();
+    internal_bus_ = data_bus_ = value;
+    if (a < 0x2000) {
+        if (!cart_.overrides_cpu_ram(a)) ram_[a & 0x7ff] = value;
+    } else if (a < 0x4000) {
+        if (cart_.board_ && cart_.board_->extended_ppu_register(a))
+            cart_.board_->write_extended_ppu(a, value);
+        else ppu_.write(cart_, a & 7, value);
+    } else if (a == 0x4014) {
+        dma_page_ = value;
+        dma_pending_ = true;
+    } else if (a == 0x4016) {
+        strobe_ = value & 1;
+        if (!strobe_) strobed_ = false;
+    } else if (a <= 0x4017) apu_.write(a, value, cycles_);
+    if (vs_.active()) vs_.write(a, value);
+    cart_.write_cpu(a, value, cycles_);
+    apu_.cancel_implicit_dma();
+    finish_cycle(a, CpuBusWrite{a, value});
+}
+
+void Nes::dma(std::uint16_t halted) {
+    const bool oam = dma_pending_;
+    dma_pending_ = false;
+    const auto control = oam && cart_.board_ ? cart_.board_->video_dma_control() : 0;
+    const auto length_code = (control >> 1) & 7;
+    const unsigned boundary = length_code >= 4 ? 1u << length_code : 256u;
+    unsigned index = control & 0xf0;
+    const unsigned end = (index & ~(boundary - 1)) + boundary;
+    const std::uint16_t target = control & 1 ? 0x2007 : 0x2004;
+    bool oam_put = false;
+    std::uint8_t byte = 0;
+    bool oam_halt = !(cycles_ & 1);
+    bool dmc_halt = true, dmc_active = false;
+    while ((oam && index < end) || apu_.dma()) {
+        if (apu_.dma() && !dmc_active) dmc_halt = true;
+        dmc_active = apu_.dma();
+        const bool implicit = apu_.implicit_dma();
+        const bool get = !(cycles_ & 1);
+        if (get && dmc_active && !dmc_halt) {
+            apu_.dma_complete(bus_read(apu_.dma_address(), BusSource::Dmc, halted));
+            oam_put = false;
+        } else {
+            if (get && oam && !oam_halt && index < end) {
+                byte = bus_read((dma_page_ << 8) | index, BusSource::Oam, halted);
+                oam_put = true;
+            } else if (!get && oam_put) {
+                bus_write(target, byte);
+                oam_put = false;
+                ++index;
+            } else {
+                bus_read(halted);
+            }
+        }
+        if (get) { dmc_halt = false; oam_halt = false; }
+        if (implicit) apu_.cancel_implicit_dma();
+    }
+}
+
+std::uint8_t Nes::read(std::uint16_t a) {
+    if (dma_pending_ || apu_.dma()) dma(a);
+    return bus_read(a);
+}
+void Nes::write(std::uint16_t a, std::uint8_t value) { bus_write(a, value); }
+
+}
