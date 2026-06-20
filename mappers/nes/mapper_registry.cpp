@@ -10,13 +10,14 @@ std::span<const MapperRegistration> cnrom_registrations();
 std::span<const MapperRegistration> cprom_registrations();
 std::span<const MapperRegistration> gxrom_registrations();
 std::span<const MapperRegistration> mmc1_registrations();
+std::span<const MapperRegistration> mmc2_mmc4_registrations();
 std::span<const MapperRegistration> nrom_registrations();
 std::span<const MapperRegistration> uxrom_registrations();
 
 std::span<const MapperRegistration> mapper_registry() {
     static const auto entries = [] {
         std::vector<MapperRegistration> result;
-        for (auto family : {axrom_registrations, cnrom_registrations, cprom_registrations, gxrom_registrations, mmc1_registrations, nrom_registrations, uxrom_registrations}) {
+        for (auto family : {axrom_registrations, cnrom_registrations, cprom_registrations, gxrom_registrations, mmc1_registrations, mmc2_mmc4_registrations, nrom_registrations, uxrom_registrations}) {
             const auto regs = family();
             result.insert(result.end(), regs.begin(), regs.end());
         }
