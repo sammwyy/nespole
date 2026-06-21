@@ -1,4 +1,5 @@
 add_library(nespole_core STATIC
+    common/patch.cpp
     nes/apu.cpp
     nes/cartridge.cpp
     nes/cartridge_memory.cpp
