@@ -27,3 +27,15 @@ nespole_warnings(nespole_core)
 
 add_subdirectory(mappers)
 nespole_warnings(nespole_mappers)
+
+include(CTest)
+if(BUILD_TESTING)
+    function(nespole_add_core_test target source test_name)
+        add_executable(${target} ${source})
+        target_link_libraries(${target} PRIVATE nespole_core nespole_mappers)
+        nespole_warnings(${target})
+        add_test(NAME ${test_name} COMMAND ${target} ${ARGN})
+    endfunction()
+
+    nespole_add_core_test(nespole-core-tests tests/nes.cpp nes-core)
+endif()
