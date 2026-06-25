@@ -20,6 +20,9 @@ function(nespole_warnings target)
     endif()
 endfunction()
 
+option(NESPOLE_CORE_ONLY "Build only the emulation core, mappers, and core tests" OFF)
+option(NESPOLE_BUILD_DESKTOP "Build the wxWidgets desktop UI alongside the desktop CLI" OFF)
+
 configure_file(cmake/version.hpp.in generated/version.hpp @ONLY)
 
 add_subdirectory(core)
@@ -32,10 +35,19 @@ include(CTest)
 if(BUILD_TESTING)
     function(nespole_add_core_test target source test_name)
         add_executable(${target} ${source})
+        target_include_directories(${target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/desktop")
         target_link_libraries(${target} PRIVATE nespole_core nespole_mappers)
         nespole_warnings(${target})
         add_test(NAME ${test_name} COMMAND ${target} ${ARGN})
     endfunction()
 
     nespole_add_core_test(nespole-core-tests tests/nes.cpp nes-core)
+endif()
+
+if(NESPOLE_CORE_ONLY)
+    return()
+endif()
+
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/desktop/CMakeLists.txt")
+    add_subdirectory(desktop)
 endif()

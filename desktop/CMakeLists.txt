@@ -1,0 +1,29 @@
+include("${PROJECT_SOURCE_DIR}/cmake/DesktopDependencies.cmake")
+
+add_library(nespole_desktop_data STATIC
+    files/mods.cpp
+    files/patch_file.cpp
+    services/desktop_settings.cpp
+    cli/png.cpp
+    cli/commands.cpp
+)
+target_include_directories(nespole_desktop_data PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${PROJECT_BINARY_DIR}/generated")
+target_link_libraries(nespole_desktop_data PUBLIC
+    nespole_core
+    nespole_mappers
+    nlohmann_json::nlohmann_json)
+target_compile_features(nespole_desktop_data PUBLIC cxx_std_20)
+if(NESPOLE_BUILD_DESKTOP)
+    target_compile_definitions(nespole_desktop_data PUBLIC NESPOLE_BUILD_DESKTOP)
+endif()
+nespole_warnings(nespole_desktop_data)
+
+add_executable(nespole main.cpp)
+target_link_libraries(nespole PRIVATE nespole_desktop_data)
+set_target_properties(nespole PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}")
+nespole_warnings(nespole)
+if(MINGW)
+    target_link_options(nespole PRIVATE -municode)
+endif()
