@@ -35,6 +35,8 @@ void DesktopSettings::load(const std::filesystem::path& file) {
     if (doc.contains("smooth_filter") && doc["smooth_filter"].is_boolean()) smooth_filter = doc["smooth_filter"].get<bool>();
     if (doc.contains("aspect_ratio") && doc["aspect_ratio"].is_boolean()) aspect_ratio = doc["aspect_ratio"].get<bool>();
     if (doc.contains("mute") && doc["mute"].is_boolean()) mute = doc["mute"].get<bool>();
+    if (doc.contains("pause_on_focus_loss") && doc["pause_on_focus_loss"].is_boolean())
+        pause_on_focus_loss = doc["pause_on_focus_loss"].get<bool>();
     if (doc.contains("volume") && doc["volume"].is_number())
         volume = std::clamp(doc["volume"].get<double>(), 0.0, 1.0);
     if (doc.contains("speed_percent") && doc["speed_percent"].is_number_integer())
@@ -52,6 +54,7 @@ bool DesktopSettings::save(const std::filesystem::path& file) const {
     doc["smooth_filter"] = smooth_filter;
     doc["aspect_ratio"] = aspect_ratio;
     doc["mute"] = mute;
+    doc["pause_on_focus_loss"] = pause_on_focus_loss;
     doc["volume"] = volume;
     doc["speed_percent"] = speed_percent;
     doc["nes_keys"] = nes_keys;

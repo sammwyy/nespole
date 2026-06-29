@@ -60,6 +60,7 @@ public:
 private:
     void OnPaint(wxPaintEvent&);
     void OnKey(wxKeyEvent&);
+    void OnFocusLoss(wxFocusEvent&);
     MainFrame& owner_;
 };
 
@@ -71,6 +72,7 @@ public:
     bool open_rom(const fs::path& file, const std::vector<fs::path>& cli_patches = {});
     void draw_gameplay(wxDC& dc, const wxSize& size);
     void handle_key(int key, bool down);
+    void clear_keys() { keys_down_.clear(); }
     void apply_launch_post_actions(const DesktopLaunchRequest& req);
 
 private:
@@ -115,6 +117,15 @@ GameplayCanvas::GameplayCanvas(MainFrame& owner)
     Bind(wxEVT_PAINT, &GameplayCanvas::OnPaint, this);
     Bind(wxEVT_KEY_DOWN, &GameplayCanvas::OnKey, this);
     Bind(wxEVT_KEY_UP, &GameplayCanvas::OnKey, this);
+    Bind(wxEVT_KILL_FOCUS, &GameplayCanvas::OnFocusLoss, this);
+}
+
+void GameplayCanvas::OnFocusLoss(wxFocusEvent& ev) {
+    owner_.clear_keys();
+    if (owner_.settings_.pause_on_focus_loss && owner_.system_ && !owner_.paused_) {
+        owner_.set_paused(true);
+    }
+    ev.Skip();
 }
 
 void GameplayCanvas::OnPaint(wxPaintEvent&) {

@@ -13,6 +13,7 @@ struct DesktopSettings {
     bool smooth_filter{false};
     bool aspect_ratio{true};
     bool mute{false};
+    bool pause_on_focus_loss{false};
     double volume{0.65};
     int speed_percent{100};
     std::array<int, 8> nes_keys{};
