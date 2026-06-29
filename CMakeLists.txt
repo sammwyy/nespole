@@ -21,7 +21,7 @@ function(nespole_warnings target)
 endfunction()
 
 option(NESPOLE_CORE_ONLY "Build only the emulation core, mappers, and core tests" OFF)
-option(NESPOLE_BUILD_DESKTOP "Build the wxWidgets desktop UI alongside the desktop CLI" OFF)
+option(NESPOLE_BUILD_DESKTOP "Build the wxWidgets desktop UI alongside the desktop CLI" ON)
 
 configure_file(cmake/version.hpp.in generated/version.hpp @ONLY)
 
