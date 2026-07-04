@@ -13,6 +13,7 @@
 #include <wx/app.h>
 #include <wx/dcbuffer.h>
 #include <wx/dcclient.h>
+#include <wx/dnd.h>
 #include <wx/filedlg.h>
 #include <wx/menu.h>
 #include <wx/msgdlg.h>
@@ -24,6 +25,8 @@
 #include <chrono>
 #include <cmath>
 #include <memory>
+#include <optional>
+#include <sstream>
 #include <unordered_map>
 
 namespace nespole::desktop {
@@ -44,11 +47,27 @@ enum MenuId {
     IdPause,
     IdSoftReset,
     IdHardPower,
+    IdSaveStateSlot,
+    IdLoadStateSlot,
+    IdUndoState,
+    IdSaveStateFile,
+    IdLoadStateFile,
     IdFullScreen,
     IdIntegerScale,
     IdAspectRatio,
     IdSmoothFilter,
     IdMuteAudio,
+    IdSlotBase,
+    IdSlotLast = IdSlotBase + 8,
+    IdRecentBase,
+    IdRecentLast = IdRecentBase + 11,
+};
+
+struct StateUndoSnapshot {
+    fs::path file;
+    std::vector<std::uint8_t> previous_bytes;
+    bool was_save{};
+    bool existed_before{};
 };
 
 class MainFrame;
@@ -64,12 +83,22 @@ private:
     MainFrame& owner_;
 };
 
+class CartridgeDropTarget final : public wxFileDropTarget {
+public:
+    explicit CartridgeDropTarget(MainFrame& owner) : owner_(owner) {}
+    bool OnDropFiles(wxCoord, wxCoord, const wxArrayString& filenames) override;
+
+private:
+    MainFrame& owner_;
+};
+
 class MainFrame final : public wxFrame {
 public:
     explicit MainFrame(const DesktopLaunchRequest& req);
     ~MainFrame() override { timer_.Stop(); }
 
     bool open_rom(const fs::path& file, const std::vector<fs::path>& cli_patches = {});
+    bool load_state_from_file(const fs::path& file);
     void draw_gameplay(wxDC& dc, const wxSize& size);
     void handle_key(int key, bool down);
     void clear_keys() { keys_down_.clear(); }
@@ -79,13 +108,18 @@ private:
     friend class GameplayCanvas;
 
     void create_menus();
+    void rebuild_recent_menu();
     void sync_menu_checks();
     void prompt_open_rom();
     void save_screenshot_dialog();
     bool save_battery(bool interactive);
     void set_paused(bool p);
     void reset_or_power(bool hard);
-    std::uint16_t compute_input_mask() const;
+    fs::path slot_state_path(int slot) const;
+    void save_state_slot(int slot);
+    void load_state_slot(int slot);
+    void undo_last_state();
+    std::uint16_t compute_input_mask(unsigned port) const;
     bool is_key_down(int key) const;
     void on_timer(wxTimerEvent&);
     void on_close(wxCloseEvent&);
@@ -96,16 +130,22 @@ private:
     gui::Audio audio_;
     GameplayCanvas* canvas_{};
     wxMenuBar* menu_bar_{};
+    wxMenu* recent_menu_{};
 
     std::unique_ptr<System> system_;
     BatteryFile battery_file_;
     fs::path current_rom_path_;
+    std::string effective_rom_id_;
     std::string current_title_;
+    std::optional<StateUndoSnapshot> state_undo_;
     std::unordered_map<int, bool> keys_down_;
 
     wxTimer timer_;
     Clock::time_point last_tick_{Clock::now()};
     double frame_accum_{};
+    double fps_window_sec_{};
+    unsigned fps_frames_{};
+    float measured_fps_{};
     bool paused_{};
     bool closing_{};
 };
@@ -141,20 +181,31 @@ void GameplayCanvas::OnKey(wxKeyEvent& ev) {
     owner_.handle_key(ev.GetKeyCode(), ev.GetEventType() == wxEVT_KEY_DOWN);
 }
 
+bool CartridgeDropTarget::OnDropFiles(wxCoord, wxCoord, const wxArrayString& filenames) {
+    if (filenames.empty()) return false;
+    const auto p = path_from_wx(filenames.front());
+    if (lower_str(path_utf8(p.extension())) == ".nsp") return owner_.load_state_from_file(p);
+    return owner_.open_rom(p);
+}
+
 MainFrame::MainFrame(const DesktopLaunchRequest& req)
-    : wxFrame(nullptr, wxID_ANY, "Nespole", wxDefaultPosition, {900, 720}),
+    : wxFrame(nullptr, wxID_ANY, "Nespole", wxDefaultPosition, {960, 720}),
       audio_(req.null_audio),
       timer_(this) {
-    SetMinSize({540, 440});
+    SetMinSize({580, 460});
     settings_.load(settings_file_);
 
     create_menus();
+    rebuild_recent_menu();
     auto* sizer = new wxBoxSizer(wxVERTICAL);
     canvas_ = new GameplayCanvas(*this);
     sizer->Add(canvas_, 1, wxEXPAND);
     SetSizer(sizer);
 
-    CreateStatusBar(2);
+    SetDropTarget(new CartridgeDropTarget(*this));
+    canvas_->SetDropTarget(new CartridgeDropTarget(*this));
+
+    CreateStatusBar(3);
     SetStatusText("Ready", 0);
 
     sync_menu_checks();
@@ -168,6 +219,9 @@ void MainFrame::create_menus() {
 
     auto* file_menu = new wxMenu;
     file_menu->Append(IdOpenRom, "&Open ROM...\tCtrl+O");
+    recent_menu_ = new wxMenu;
+    file_menu->AppendSubMenu(recent_menu_, "Open &Recent");
+    file_menu->AppendSeparator();
     file_menu->Append(IdSaveScreenshot, "Save &Screenshot...\tF12");
     file_menu->AppendSeparator();
     file_menu->Append(wxID_EXIT, "E&xit\tAlt+F4");
@@ -176,6 +230,16 @@ void MainFrame::create_menus() {
     emu_menu->AppendCheckItem(IdPause, "&Pause\tEsc");
     emu_menu->Append(IdSoftReset, "&Soft Reset\tCtrl+R");
     emu_menu->Append(IdHardPower, "&Power Cycle\tCtrl+Shift+R");
+    emu_menu->AppendSeparator();
+    emu_menu->Append(IdSaveStateSlot, "&Save State\tF5");
+    emu_menu->Append(IdLoadStateSlot, "&Load State\tF7");
+    emu_menu->Append(IdUndoState, "&Undo State\tCtrl+Z");
+    auto* slot_sub = new wxMenu;
+    for (int i = 1; i <= 9; ++i)
+        slot_sub->AppendRadioItem(IdSlotBase + i - 1, wxString::Format("Slot &%d\tAlt+%d", i, i));
+    emu_menu->AppendSubMenu(slot_sub, "State S&lot");
+    emu_menu->Append(IdSaveStateFile, "Save State As...");
+    emu_menu->Append(IdLoadStateFile, "Load State File...");
 
     auto* video_menu = new wxMenu;
     video_menu->AppendCheckItem(IdFullScreen, "&Fullscreen\tF11");
@@ -203,6 +267,33 @@ void MainFrame::create_menus() {
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { if (system_) set_paused(!paused_); }, IdPause);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { reset_or_power(false); }, IdSoftReset);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { reset_or_power(true); }, IdHardPower);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { save_state_slot(settings_.state_slot); }, IdSaveStateSlot);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { load_state_slot(settings_.state_slot); }, IdLoadStateSlot);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { undo_last_state(); }, IdUndoState);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        if (!system_) return;
+        wxFileDialog dlg(this, "Save State", wxEmptyString, wx_utf8(current_title_ + ".nsp"),
+                         "Nespole State (*.nsp)|*.nsp", wxFD_SAVE | wxFD_OVERWRITE_PROMPT);
+        if (dlg.ShowModal() == wxID_OK) write_battery_file(path_from_wx(dlg.GetPath()), system_->save_state());
+    }, IdSaveStateFile);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        if (!system_) return;
+        wxFileDialog dlg(this, "Load State", wxEmptyString, wxEmptyString,
+                         "Nespole State (*.nsp)|*.nsp", wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+        if (dlg.ShowModal() == wxID_OK) load_state_from_file(path_from_wx(dlg.GetPath()));
+    }, IdLoadStateFile);
+    for (int i = 0; i < 9; ++i) {
+        Bind(wxEVT_MENU, [this, i](wxCommandEvent&) {
+            settings_.state_slot = i + 1;
+            settings_.save(settings_file_);
+            sync_menu_checks();
+        }, IdSlotBase + i);
+    }
+    for (int i = 0; i < 12; ++i) {
+        Bind(wxEVT_MENU, [this, i](wxCommandEvent&) {
+            if (static_cast<std::size_t>(i) < settings_.recent.size()) open_rom(settings_.recent[static_cast<std::size_t>(i)]);
+        }, IdRecentBase + i);
+    }
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
         ShowFullScreen(!IsFullScreen(), wxFULLSCREEN_NOBORDER | wxFULLSCREEN_NOCAPTION);
         sync_menu_checks();
@@ -232,6 +323,19 @@ void MainFrame::create_menus() {
     }, wxID_ABOUT);
 }
 
+void MainFrame::rebuild_recent_menu() {
+    while (recent_menu_->GetMenuItemCount() > 0) {
+        if (auto* it = recent_menu_->FindItemByPosition(0)) recent_menu_->Destroy(it);
+    }
+    if (settings_.recent.empty()) {
+        recent_menu_->Append(wxID_NONE, "(No recent cartridges)")->Enable(false);
+        return;
+    }
+    for (std::size_t i = 0; i < settings_.recent.size() && i < 12; ++i) {
+        recent_menu_->Append(IdRecentBase + static_cast<int>(i), wx_from_path(settings_.recent[i].filename()));
+    }
+}
+
 void MainFrame::sync_menu_checks() {
     if (!menu_bar_) return;
     const bool loaded = system_ != nullptr;
@@ -239,12 +343,18 @@ void MainFrame::sync_menu_checks() {
     menu_bar_->Enable(IdPause, loaded);
     menu_bar_->Enable(IdSoftReset, loaded);
     menu_bar_->Enable(IdHardPower, loaded);
+    menu_bar_->Enable(IdSaveStateSlot, loaded);
+    menu_bar_->Enable(IdLoadStateSlot, loaded);
+    menu_bar_->Enable(IdUndoState, loaded && state_undo_.has_value());
+    menu_bar_->Enable(IdSaveStateFile, loaded);
+    menu_bar_->Enable(IdLoadStateFile, loaded);
     menu_bar_->Check(IdPause, paused_);
     menu_bar_->Check(IdFullScreen, IsFullScreen());
     menu_bar_->Check(IdAspectRatio, settings_.aspect_ratio);
     menu_bar_->Check(IdIntegerScale, settings_.integer_scale);
     menu_bar_->Check(IdSmoothFilter, settings_.smooth_filter);
     menu_bar_->Check(IdMuteAudio, settings_.mute);
+    menu_bar_->Check(IdSlotBase + std::clamp(settings_.state_slot, 1, 9) - 1, true);
 }
 
 bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_patches) {
@@ -273,7 +383,11 @@ bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_
         return false;
     }
 
-    fs::path sram_path = file;
+    std::error_code ec;
+    auto canon = fs::weakly_canonical(file, ec);
+    if (ec) canon = file;
+
+    fs::path sram_path = canon;
     sram_path += ".sav";
     BatteryFile battery(std::move(sram_path), *next);
     if (!battery.load(*next)) {
@@ -281,10 +395,19 @@ bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_
         return false;
     }
 
+    state_undo_.reset();
     battery_file_ = std::move(battery);
     system_ = std::move(next);
-    current_rom_path_ = file;
-    current_title_ = path_utf8(file.stem());
+    current_rom_path_ = canon;
+    effective_rom_id_ = rom_id(working);
+    current_title_ = path_utf8(canon.stem());
+
+    std::erase(settings_.recent, canon);
+    settings_.recent.insert(settings_.recent.begin(), canon);
+    if (settings_.recent.size() > 12) settings_.recent.resize(12);
+    settings_.save(settings_file_);
+    rebuild_recent_menu();
+
     paused_ = false;
     frame_accum_ = 0;
     keys_down_.clear();
@@ -295,6 +418,64 @@ bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_
     SetStatusText("Running", 1);
     sync_menu_checks();
     canvas_->SetFocus();
+    canvas_->Refresh(false);
+    return true;
+}
+
+fs::path MainFrame::slot_state_path(int slot) const {
+    return config_home_ / "states" / (effective_rom_id_ + "-" + std::to_string(slot) + ".nsp");
+}
+
+void MainFrame::save_state_slot(int slot) {
+    if (!system_) return;
+    const auto file = slot_state_path(slot);
+    std::error_code ec;
+    const bool existed = fs::exists(file, ec);
+    auto old = existed ? read_file_bytes(file, 64 * 1024 * 1024) : std::vector<std::uint8_t>{};
+    fs::create_directories(file.parent_path(), ec);
+    if (!write_battery_file(file, system_->save_state())) return;
+    state_undo_ = StateUndoSnapshot{file, std::move(old), true, existed};
+    sync_menu_checks();
+    SetStatusText(wxString::Format("Saved slot %d", slot), 0);
+}
+
+void MainFrame::load_state_slot(int slot) {
+    if (!system_) return;
+    const auto bytes = read_file_bytes(slot_state_path(slot), 64 * 1024 * 1024);
+    if (bytes.empty()) return;
+    auto prev = system_->save_state();
+    std::string err;
+    if (!system_->load_state(bytes, err)) {
+        wxMessageBox(wx_utf8(err), "Nespole", wxOK | wxICON_ERROR, this);
+        return;
+    }
+    state_undo_ = StateUndoSnapshot{{}, std::move(prev), false, false};
+    audio_.flush();
+    sync_menu_checks();
+    canvas_->Refresh(false);
+    SetStatusText(wxString::Format("Loaded slot %d", slot), 0);
+}
+
+void MainFrame::undo_last_state() {
+    if (!system_ || !state_undo_) return;
+    if (state_undo_->was_save) {
+        std::error_code ec;
+        if (state_undo_->existed_before) write_battery_file(state_undo_->file, state_undo_->previous_bytes);
+        else fs::remove(state_undo_->file, ec);
+    } else {
+        std::string err;
+        if (system_->load_state(state_undo_->previous_bytes, err)) canvas_->Refresh(false);
+    }
+    state_undo_.reset();
+    sync_menu_checks();
+}
+
+bool MainFrame::load_state_from_file(const fs::path& file) {
+    if (!system_) return false;
+    const auto bytes = read_file_bytes(file, 64 * 1024 * 1024);
+    std::string err;
+    if (bytes.empty() || !system_->load_state(bytes, err)) return false;
+    audio_.flush();
     canvas_->Refresh(false);
     return true;
 }
@@ -349,11 +530,14 @@ void MainFrame::reset_or_power(bool hard) {
 void MainFrame::handle_key(int key, bool down) {
     const int k = normalize_wx_key(key);
     keys_down_[k] = down;
-    if (down && k == WXK_ESCAPE && system_) set_paused(!paused_);
-    else if (down && k == WXK_F11) {
+    if (!down) return;
+    if (k == WXK_ESCAPE && system_) set_paused(!paused_);
+    else if (k == WXK_F5) save_state_slot(settings_.state_slot);
+    else if (k == WXK_F7) load_state_slot(settings_.state_slot);
+    else if (k == WXK_F11) {
         ShowFullScreen(!IsFullScreen(), wxFULLSCREEN_NOBORDER | wxFULLSCREEN_NOCAPTION);
         sync_menu_checks();
-    } else if (down && k == WXK_F12) {
+    } else if (k == WXK_F12) {
         save_screenshot_dialog();
     }
 }
@@ -364,10 +548,11 @@ bool MainFrame::is_key_down(int key) const {
     return it != keys_down_.end() && it->second;
 }
 
-std::uint16_t MainFrame::compute_input_mask() const {
+std::uint16_t MainFrame::compute_input_mask(unsigned port) const {
     std::uint16_t mask = 0;
-    for (std::size_t i = 0; i < settings_.nes_keys.size(); ++i) {
-        if (is_key_down(settings_.nes_keys[i])) mask |= static_cast<std::uint16_t>(1u << i);
+    const auto& map = settings_.nes_keys[port & 1u];
+    for (std::size_t i = 0; i < map.size(); ++i) {
+        if (is_key_down(map[i])) mask |= static_cast<std::uint16_t>(1u << i);
     }
     return mask;
 }
@@ -378,20 +563,35 @@ void MainFrame::on_timer(wxTimerEvent&) {
     last_tick_ = now;
     if (!system_ || paused_ || closing_) return;
 
-    audio_.control(settings_.mute ? 0.f : static_cast<float>(settings_.volume),
-                   static_cast<float>(settings_.speed_percent / 100.0),
-                   system_->sample_rate());
+    const bool turbo = is_key_down(WXK_TAB);
+    const double active_speed = turbo ? settings_.turbo_percent : settings_.speed_percent;
 
-    frame_accum_ += std::min(elapsed, 0.05) * system_->frame_rate() * (settings_.speed_percent / 100.0);
+    audio_.control(settings_.mute ? 0.f : static_cast<float>(settings_.volume),
+                   static_cast<float>(active_speed / 100.0),
+                   system_->sample_rate());
+    system_->set_audio_mute(settings_.nes_channel_mute);
+    system_->set_video_layers(settings_.show_background, settings_.show_sprites);
+
+    frame_accum_ += std::min(elapsed, 0.05) * system_->frame_rate() * (active_speed / 100.0);
     unsigned ran = 0;
     while (frame_accum_ >= 1.0 && ran < 4) {
-        system_->set_input(0, compute_input_mask());
+        system_->set_input(0, compute_input_mask(0));
+        system_->set_input(1, compute_input_mask(1));
         system_->run_frame();
         audio_.push(system_->audio_samples(), system_->sample_channels());
         frame_accum_ -= 1.0;
         ++ran;
+        ++fps_frames_;
     }
     if (ran > 0) canvas_->Refresh(false);
+
+    fps_window_sec_ += elapsed;
+    if (fps_window_sec_ >= 0.5) {
+        measured_fps_ = static_cast<float>(fps_frames_ / fps_window_sec_);
+        fps_frames_ = 0;
+        fps_window_sec_ = 0;
+        SetStatusText(wxString::Format("%.1f FPS | Slot %d", measured_fps_, settings_.state_slot), 2);
+    }
 }
 
 void MainFrame::draw_gameplay(wxDC& dc, const wxSize& size) {
@@ -416,6 +616,7 @@ void MainFrame::draw_gameplay(wxDC& dc, const wxSize& size) {
     const double par = settings_.aspect_ratio ? (8.0 / 7.0) : 1.0;
     const double logical_w = w * par;
     double scale = std::max(0.1, std::min(size.x / logical_w, size.y / static_cast<double>(h)));
+    if (settings_.window_scale > 0) scale = std::min(scale, static_cast<double>(settings_.window_scale));
     if (settings_.integer_scale && scale >= 1.0) scale = std::floor(scale);
     const int dw = std::max(1, static_cast<int>(std::round(logical_w * scale)));
     const int dh = std::max(1, static_cast<int>(std::round(h * scale)));
