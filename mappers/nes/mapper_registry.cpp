@@ -13,6 +13,8 @@ std::span<const MapperRegistration> mmc1_registrations();
 std::span<const MapperRegistration> mmc2_mmc4_registrations();
 std::span<const MapperRegistration> mmc3_registrations();
 std::span<const MapperRegistration> mmc3_board_registrations();
+std::span<const MapperRegistration> namco108_registrations();
+std::span<const MapperRegistration> namco175_340_registrations();
 std::span<const MapperRegistration> nrom_registrations();
 std::span<const MapperRegistration> sunsoft_registrations();
 std::span<const MapperRegistration> sunsoft_fme7_registrations();
@@ -26,7 +28,7 @@ std::span<const MapperRegistration> vrc7_registrations();
 std::span<const MapperRegistration> mapper_registry() {
     static const auto entries = [] {
         std::vector<MapperRegistration> result;
-        for (auto family : {axrom_registrations, cnrom_registrations, cprom_registrations, gxrom_registrations, mmc1_registrations, mmc2_mmc4_registrations, mmc3_registrations, mmc3_board_registrations, nrom_registrations, sunsoft_registrations, sunsoft_fme7_registrations, uxrom_registrations, vrc1_registrations, vrc2_vrc4_registrations, vrc3_registrations, vrc6_registrations, vrc7_registrations}) {
+        for (auto family : {axrom_registrations, cnrom_registrations, cprom_registrations, gxrom_registrations, mmc1_registrations, mmc2_mmc4_registrations, mmc3_registrations, mmc3_board_registrations, namco108_registrations, namco175_340_registrations, nrom_registrations, sunsoft_registrations, sunsoft_fme7_registrations, uxrom_registrations, vrc1_registrations, vrc2_vrc4_registrations, vrc3_registrations, vrc6_registrations, vrc7_registrations}) {
             const auto regs = family();
             result.insert(result.end(), regs.begin(), regs.end());
         }
