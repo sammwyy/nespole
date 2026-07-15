@@ -16,6 +16,7 @@
 #include <wx/dcclient.h>
 #include <wx/dnd.h>
 #include <wx/filedlg.h>
+#include <wx/joystick.h>
 #include <wx/menu.h>
 #include <wx/msgdlg.h>
 #include <wx/sizer.h>
@@ -130,6 +131,7 @@ private:
     fs::path settings_file_{config_home_ / "desktop_settings.json"};
     DesktopSettings settings_;
     gui::Audio audio_;
+    std::unique_ptr<wxJoystick> joystick_;
     GameplayCanvas* canvas_{};
     wxMenuBar* menu_bar_{};
     wxMenu* recent_menu_{};
@@ -197,6 +199,12 @@ MainFrame::MainFrame(const DesktopLaunchRequest& req)
       timer_(this) {
     SetMinSize({580, 460});
     settings_.load(settings_file_);
+#if wxUSE_JOYSTICK
+    if (wxJoystick::GetNumberJoysticks() > 0) {
+        auto js = std::make_unique<wxJoystick>(wxJOYSTICK1);
+        if (js->IsOk()) joystick_ = std::move(js);
+    }
+#endif
 
     create_menus();
     rebuild_recent_menu();
@@ -569,6 +577,25 @@ std::uint16_t MainFrame::compute_input_mask(unsigned port) const {
     for (std::size_t i = 0; i < map.size(); ++i) {
         if (is_key_down(map[i])) mask |= static_cast<std::uint16_t>(1u << i);
     }
+#if wxUSE_JOYSTICK
+    if (port == 0 && settings_.enable_joystick && joystick_ && joystick_->IsOk()) {
+        const unsigned btns = static_cast<unsigned>(joystick_->GetButtonState());
+        const auto pos = joystick_->GetPosition();
+        const int xmin = joystick_->GetXMin(), xmax = joystick_->GetXMax();
+        const int ymin = joystick_->GetYMin(), ymax = joystick_->GetYMax();
+        const int xmid = (xmin + xmax) / 2, ymid = (ymin + ymax) / 2;
+        const int xdead = std::max(1, (xmax - xmin) / 4);
+        const int ydead = std::max(1, (ymax - ymin) / 4);
+        if (pos.x < xmid - xdead) mask |= (1u << 6);
+        if (pos.x > xmid + xdead) mask |= (1u << 7);
+        if (pos.y < ymid - ydead) mask |= (1u << 4);
+        if (pos.y > ymid + ydead) mask |= (1u << 5);
+        if (btns & 0x01u) mask |= (1u << 0);
+        if (btns & 0x02u) mask |= (1u << 1);
+        if (btns & 0x40u) mask |= (1u << 2);
+        if (btns & 0x80u) mask |= (1u << 3);
+    }
+#endif
     return mask;
 }
 
