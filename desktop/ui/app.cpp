@@ -7,6 +7,7 @@
 #include "files/patch_file.hpp"
 #include "nes/nes.hpp"
 #include "services/audio.hpp"
+#include "ui/settings_window.hpp"
 #include "ui/wx_helpers.hpp"
 #include "version.hpp"
 
@@ -44,6 +45,7 @@ int normalize_wx_key(int key) {
 enum MenuId {
     IdOpenRom = wxID_HIGHEST + 100,
     IdSaveScreenshot,
+    IdPreferences,
     IdPause,
     IdSoftReset,
     IdHardPower,
@@ -131,6 +133,7 @@ private:
     GameplayCanvas* canvas_{};
     wxMenuBar* menu_bar_{};
     wxMenu* recent_menu_{};
+    SettingsWindow* settings_win_{};
 
     std::unique_ptr<System> system_;
     BatteryFile battery_file_;
@@ -224,6 +227,8 @@ void MainFrame::create_menus() {
     file_menu->AppendSeparator();
     file_menu->Append(IdSaveScreenshot, "Save &Screenshot...\tF12");
     file_menu->AppendSeparator();
+    file_menu->Append(IdPreferences, "&Preferences...\tCtrl+,");
+    file_menu->AppendSeparator();
     file_menu->Append(wxID_EXIT, "E&xit\tAlt+F4");
 
     auto* emu_menu = new wxMenu;
@@ -263,6 +268,16 @@ void MainFrame::create_menus() {
 
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { prompt_open_rom(); }, IdOpenRom);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { save_screenshot_dialog(); }, IdSaveScreenshot);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        if (!settings_win_) {
+            settings_win_ = new SettingsWindow(this, settings_, [this]() {
+                settings_.save(settings_file_);
+                sync_menu_checks();
+                canvas_->Refresh(false);
+            });
+        }
+        settings_win_->open_category(SettingsCategory::Render);
+    }, IdPreferences);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { Close(); }, wxID_EXIT);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { if (system_) set_paused(!paused_); }, IdPause);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { reset_or_power(false); }, IdSoftReset);
