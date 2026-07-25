@@ -4,6 +4,8 @@ add_library(nespole_core STATIC
     nes/cartridge.cpp
     nes/cartridge_memory.cpp
     nes/cpu.cpp
+    nes/fds_board.cpp
+    nes/fds_disk.cpp
     nes/nes.cpp
     nes/ppu.cpp
     nes/rom_header.cpp

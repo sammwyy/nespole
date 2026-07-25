@@ -4,6 +4,14 @@
 
 namespace nespole::nes {
 
+bool Nes::set_fds_bios(std::span<const std::uint8_t> bios, std::string& error) {
+    if (!validate_fds_bios(bios, error)) return false;
+    std::array<std::uint8_t, fds_bios_size> copy{};
+    std::copy(bios.begin(), bios.end(), copy.begin());
+    fds_bios_ = copy;
+    return true;
+}
+
 bool Nes::load_rom(std::span<const std::uint8_t> image, std::string& error) {
     return load_patched_rom(image, {}, error);
 }
@@ -25,6 +33,22 @@ bool Nes::swap_cartridge(std::span<const std::uint8_t> image, std::span<const st
         error = "PAL timing is not supported yet";
         return false;
     }
+    if (is_fds_image(image)) {
+        if (!fds_bios_) {
+            error = "FDS BIOS (disksys.rom, 8 KiB) is required to load Famicom Disk System images";
+            return false;
+        }
+        auto disk = FdsDisk::load(image, error);
+        if (!disk) return false;
+        if (!cart_.load_fds(std::move(*disk), *fds_bios_, error)) return false;
+        cpu_.set_decimal_enabled(false);
+        vs_ = {};
+        ppu_.profile_ = {};
+        rom_identity_ = 14695981039346656037ull;
+        for (auto byte : image) rom_identity_ = (rom_identity_ ^ byte) * 1099511628211ull;
+        for (auto byte : *fds_bios_) rom_identity_ = (rom_identity_ ^ byte) * 1099511628211ull;
+        return true;
+    }
     const auto parsed = parse_rom_header(image);
     const auto* header = std::get_if<RomHeader>(&parsed);
     if (header && VsSystem::is_dual(*header)) {
@@ -43,10 +67,12 @@ bool Nes::swap_cartridge(std::span<const std::uint8_t> image, std::span<const st
 }
 
 std::size_t Nes::battery_file_size() const {
+    if (const auto* disk = cart_.fds_disk()) return disk->max_delta_size();
     return cart_.memory_.battery_file_size();
 }
 
 std::size_t Nes::battery_file_read_limit() const {
+    if (cart_.fds_disk()) return battery_file_size();
     return cart_.memory_.battery_file_read_limit();
 }
 
@@ -56,14 +82,16 @@ std::optional<std::uint64_t> Nes::battery_file_rom_key() const {
 }
 
 bool Nes::is_legacy_raw_battery_file(std::span<const std::uint8_t> bytes) const {
-    return cart_.memory_.is_legacy_raw_battery_file(bytes);
+    return !cart_.fds_disk() && cart_.memory_.is_legacy_raw_battery_file(bytes);
 }
 
 std::vector<std::uint8_t> Nes::save_battery_file() const {
+    if (const auto* disk = cart_.fds_disk()) return disk->save_delta();
     return cart_.memory_.save_battery();
 }
 
 bool Nes::load_battery_file(std::span<const std::uint8_t> bytes) {
+    if (auto* disk = cart_.fds_disk()) return disk->load_delta(bytes);
     if (!cart_.memory_.load_battery(bytes)) return false;
     cart_.board_->battery_loaded(cart_.memory_);
     return true;

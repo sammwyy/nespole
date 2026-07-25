@@ -1,5 +1,6 @@
 #pragma once
 
+#include "nes/fds_disk.hpp"
 #include "nes/mapper.hpp"
 
 #include <string>
@@ -15,10 +16,13 @@ public:
     Cartridge& operator=(Cartridge&&) noexcept = default;
 
     bool load(std::span<const std::uint8_t> image, std::string& error, std::span<const std::uint8_t> original = {});
+    bool load_fds(FdsDisk disk, std::span<const std::uint8_t> bios, std::string& error);
     void power();
     void reset();
     bool loaded() const { return bool(board_); }
     std::uint8_t cartridge_leds() const { return board_ ? board_->cartridge_leds() : 0; }
+    FdsDisk* fds_disk() { return board_ ? board_->fds_disk() : nullptr; }
+    const FdsDisk* fds_disk() const { return board_ ? board_->fds_disk() : nullptr; }
     unsigned dip_count() const { return board_ ? board_->dip_count() : 0; }
     std::uint32_t dip_value() const { return board_ ? board_->dip_value() : 0; }
     bool set_dip(std::uint32_t value) { return board_ && board_->set_dip(value); }

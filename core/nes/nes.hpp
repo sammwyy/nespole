@@ -31,6 +31,29 @@ public:
     bool set_dip(std::uint32_t value) override { return vs_.active() ? vs_.set_dip(value) : cart_.set_dip(value); }
     bool vs_chr_bank() const { return vs_.chr_bank(); }
     bool vs_coin_counter_line() const { return vs_.coin_counter_line(); }
+    bool set_fds_bios(std::span<const std::uint8_t> bios, std::string& error) override;
+    bool has_fds_bios() const override { return fds_bios_.has_value(); }
+    bool is_fds() const override { return cart_.fds_disk() != nullptr; }
+    unsigned disk_side_count() const override {
+        return cart_.fds_disk() ? cart_.fds_disk()->side_count() : 0;
+    }
+    std::optional<unsigned> inserted_disk_side() const override {
+        return cart_.fds_disk() ? cart_.fds_disk()->inserted_side() : std::nullopt;
+    }
+    bool insert_disk_side(unsigned side) override {
+        return cart_.fds_disk() && cart_.fds_disk()->insert_side(side);
+    }
+    bool insert_disk() override {
+        return cart_.fds_disk() && cart_.fds_disk()->insert();
+    }
+    bool eject_disk() override {
+        return cart_.fds_disk() && cart_.fds_disk()->eject();
+    }
+    bool disk_dirty() const override {
+        return cart_.fds_disk() && cart_.fds_disk()->dirty();
+    }
+    FdsDisk* fds_disk() { return cart_.fds_disk(); }
+    const FdsDisk* fds_disk() const { return cart_.fds_disk(); }
     // Reacquire after swapping cartridges or successfully loading a state.
     Peripheral* peripheral(PeripheralKind kind) { return cart_.peripheral(kind); }
     const Peripheral* peripheral(PeripheralKind kind) const { return cart_.peripheral(kind); }
@@ -113,6 +136,7 @@ private:
     std::uint8_t dma_page_{}, data_bus_{}, internal_bus_{};
     std::uint64_t cycles_{};
     std::uint64_t rom_identity_{};
+    std::optional<std::array<std::uint8_t, fds_bios_size>> fds_bios_;
     CycleHook cycle_hook_;
 };
 

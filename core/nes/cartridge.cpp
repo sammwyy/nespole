@@ -1,4 +1,5 @@
 #include "nes/cartridge.hpp"
+#include "nes/fds_board.hpp"
 #include "nes/board.hpp"
 #include "nes/mapper_registry.hpp"
 
@@ -148,10 +149,40 @@ bool Cartridge::load(std::span<const std::uint8_t> image, std::string& error, st
     return true;
 }
 
+bool Cartridge::load_fds(FdsDisk disk, std::span<const std::uint8_t> bios, std::string& error) {
+    if (!validate_fds_bios(bios, error)) return false;
+    RomHeader header{};
+    header.format = RomFormat::Nes2;
+    header.mapper = 20;
+    header.prg_rom_size = fds_bios_size;
+    header.prg_ram_size = 32768;
+    header.chr_ram_size = 8192;
+    header.nametable_layout = NametableLayout::Vertical;
+
+    CartridgeMemory memory;
+    const auto region = [&](MemoryRegion id) -> auto& { return memory.storage_[static_cast<std::size_t>(id)]; };
+    region(MemoryRegion::PrgRom).assign(bios.begin(), bios.end());
+    region(MemoryRegion::PrgRam).resize(32768);
+    region(MemoryRegion::ChrRam).resize(8192);
+    region(MemoryRegion::CartVram).resize(2048);
+
+    auto board = std::make_unique<FdsBoard>(header, std::move(disk));
+    memory_ = std::move(memory);
+    board_ = std::move(board);
+    mapper_ = 20;
+    power();
+    error.clear();
+    return true;
+}
+
 void Cartridge::power() {
     if (!board_) return;
     board_->power(memory_);
     std::ranges::fill(memory_.writable_bytes(MemoryRegion::CartVram), 0);
+    if (board_->fds_disk()) {
+        std::ranges::fill(memory_.writable_bytes(MemoryRegion::PrgRam), 0);
+        std::ranges::fill(memory_.writable_bytes(MemoryRegion::ChrRam), 0);
+    }
 }
 
 void Cartridge::reset() {
