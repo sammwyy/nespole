@@ -10,14 +10,17 @@ std::span<const MapperRegistration> axrom_registrations();
 std::span<const MapperRegistration> camerica_registrations();
 std::span<const MapperRegistration> cnrom_registrations();
 std::span<const MapperRegistration> cprom_registrations();
+std::span<const MapperRegistration> fds_port_registrations();
 std::span<const MapperRegistration> gxrom_registrations();
 std::span<const MapperRegistration> irem_registrations();
 std::span<const MapperRegistration> jaleco_registrations();
+std::span<const MapperRegistration> kaiser_fds_registrations();
 std::span<const MapperRegistration> mmc1_registrations();
 std::span<const MapperRegistration> mmc2_mmc4_registrations();
 std::span<const MapperRegistration> mmc3_registrations();
 std::span<const MapperRegistration> mmc3_board_registrations();
 std::span<const MapperRegistration> mmc5_registrations();
+std::span<const MapperRegistration> multiport_fds_registrations();
 std::span<const MapperRegistration> namco108_registrations();
 std::span<const MapperRegistration> namco163_registrations();
 std::span<const MapperRegistration> namco175_340_registrations();
@@ -34,11 +37,12 @@ std::span<const MapperRegistration> vrc3_registrations();
 std::span<const MapperRegistration> vrc6_registrations();
 std::span<const MapperRegistration> vrc7_registrations();
 std::span<const MapperRegistration> vs_unisystem_registrations();
+std::span<const MapperRegistration> whirlwind_manu_registrations();
 
 std::span<const MapperRegistration> mapper_registry() {
     static const auto entries = [] {
         std::vector<MapperRegistration> result;
-        for (auto family : {ave_registrations, axrom_registrations, camerica_registrations, cnrom_registrations, cprom_registrations, gxrom_registrations, irem_registrations, jaleco_registrations, mmc1_registrations, mmc2_mmc4_registrations, mmc3_registrations, mmc3_board_registrations, mmc5_registrations, namco108_registrations, namco163_registrations, namco175_340_registrations, nrom_registrations, rambo1_registrations, sunsoft_registrations, sunsoft_fme7_registrations, taito_registrations, taito_x1_registrations, uxrom_registrations, vrc1_registrations, vrc2_vrc4_registrations, vrc3_registrations, vrc6_registrations, vrc7_registrations, vs_unisystem_registrations}) {
+        for (auto family : {ave_registrations, axrom_registrations, camerica_registrations, cnrom_registrations, cprom_registrations, fds_port_registrations, gxrom_registrations, irem_registrations, jaleco_registrations, kaiser_fds_registrations, mmc1_registrations, mmc2_mmc4_registrations, mmc3_registrations, mmc3_board_registrations, mmc5_registrations, multiport_fds_registrations, namco108_registrations, namco163_registrations, namco175_340_registrations, nrom_registrations, rambo1_registrations, sunsoft_registrations, sunsoft_fme7_registrations, taito_registrations, taito_x1_registrations, uxrom_registrations, vrc1_registrations, vrc2_vrc4_registrations, vrc3_registrations, vrc6_registrations, vrc7_registrations, vs_unisystem_registrations, whirlwind_manu_registrations}) {
             const auto regs = family();
             result.insert(result.end(), regs.begin(), regs.end());
         }
