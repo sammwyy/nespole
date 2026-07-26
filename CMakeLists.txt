@@ -44,6 +44,7 @@ if(BUILD_TESTING)
     nespole_add_core_test(nespole-core-tests tests/nes.cpp nes-core)
     nespole_add_core_test(nespole-sunsoft-fme7-tests tests/sunsoft_fme7.cpp nes-sunsoft-fme7)
     nespole_add_core_test(nespole-namco163-tests tests/namco163.cpp nes-namco163)
+    nespole_add_core_test(nespole-fds-tests tests/fds.cpp nes-fds "${CMAKE_CURRENT_BINARY_DIR}/fds-fixtures")
 endif()
 
 if(NESPOLE_CORE_ONLY)
