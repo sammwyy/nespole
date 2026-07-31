@@ -50,6 +50,18 @@ public:
     bool load(System& system) {
         datach_error_ = false;
         datach_saved_.clear();
+        if (!datach_path_.empty()) {
+            if (auto* nes = dynamic_cast<nes::Nes*>(&system); nes && !nes->datach_base_eeprom().empty()) {
+                std::error_code ec;
+                if (std::filesystem::exists(datach_path_, ec)) {
+                    const auto bytes = read(datach_path_, nes->datach_base_eeprom().size());
+                    datach_error_ = !nes->load_datach_base_eeprom(bytes);
+                } else datach_error_ = bool(ec);
+                if (datach_error_) return false;
+                const auto datach = nes->datach_base_eeprom();
+                datach_saved_.assign(datach.begin(), datach.end());
+            }
+        }
         const auto limit = system.battery_file_read_limit();
         if (!limit) return true;
         std::error_code ec;
@@ -63,6 +75,15 @@ public:
 
     bool save(const System& system) {
         datach_error_ = false;
+        if (!datach_path_.empty()) {
+            if (const auto* nes = dynamic_cast<const nes::Nes*>(&system)) {
+                const auto datach = nes->datach_base_eeprom();
+                if (!datach.empty() && !std::ranges::equal(datach, datach_saved_)) {
+                    datach_error_ = !save_bytes(datach_path_, datach);
+                    if (!datach_error_) datach_saved_.assign(datach.begin(), datach.end());
+                }
+            }
+        }
         const auto bytes = system.save_battery_file();
         if (bytes.empty()) return !datach_error_;
         if (!raw_.empty() && !preserve_raw()) {

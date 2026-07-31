@@ -1,4 +1,5 @@
 #include "nes/nes.hpp"
+#include "nes/datach.hpp"
 
 #include <algorithm>
 
@@ -55,7 +56,12 @@ bool Nes::swap_cartridge(std::span<const std::uint8_t> image, std::span<const st
         error = "VS DualSystem is not supported yet";
         return false;
     }
+    std::array<std::uint8_t, 256> datach_save{};
+    const auto base_eeprom = datach_base_eeprom();
+    const bool has_datach_save = !base_eeprom.empty();
+    if (has_datach_save) std::ranges::copy(base_eeprom, datach_save.begin());
     if (!cart_.load(image, error, original)) return false;
+    if (has_datach_save) load_datach_base_eeprom(datach_save);
     constexpr unsigned decimal_famiclone = 3;
     cpu_.set_decimal_enabled(header->format == RomFormat::Nes2 && header->console == RomConsole::Extended &&
                              header->extended_console_type == decimal_famiclone);
@@ -63,6 +69,19 @@ bool Nes::swap_cartridge(std::span<const std::uint8_t> image, std::span<const st
     ppu_.profile_ = vs_.ppu_profile();
     rom_identity_ = 14695981039346656037ull;
     for (auto byte : image) rom_identity_ = (rom_identity_ ^ byte) * 1099511628211ull;
+    return true;
+}
+
+std::span<const std::uint8_t> Nes::datach_base_eeprom() const {
+    if (!peripheral(PeripheralKind::BarcodeReader)) return {};
+    return cart_.memory_.bytes(datach_base_eeprom_region);
+}
+
+bool Nes::load_datach_base_eeprom(std::span<const std::uint8_t> bytes) {
+    if (!peripheral(PeripheralKind::BarcodeReader)) return false;
+    auto storage = cart_.memory_.writable_bytes(datach_base_eeprom_region);
+    if (storage.empty() || storage.size() != bytes.size()) return false;
+    std::ranges::copy(bytes, storage.begin());
     return true;
 }
 

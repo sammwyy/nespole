@@ -57,6 +57,8 @@ public:
     // Reacquire after swapping cartridges or successfully loading a state.
     Peripheral* peripheral(PeripheralKind kind) { return cart_.peripheral(kind); }
     const Peripheral* peripheral(PeripheralKind kind) const { return cart_.peripheral(kind); }
+    std::span<const std::uint8_t> datach_base_eeprom() const;
+    bool load_datach_base_eeprom(std::span<const std::uint8_t>);
     void power() override;
     void reset() override;
     void run_frame(const InstructionHook& before_instruction = {}) override;
