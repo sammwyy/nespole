@@ -3,6 +3,7 @@ include("${PROJECT_SOURCE_DIR}/cmake/DesktopDependencies.cmake")
 add_library(nespole_desktop_data STATIC
     files/mods.cpp
     files/patch_file.cpp
+    files/rom_registry.cpp
     services/desktop_settings.cpp
     cli/png.cpp
     cli/commands.cpp
