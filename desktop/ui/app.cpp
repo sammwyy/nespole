@@ -226,6 +226,7 @@ MainFrame::MainFrame(const DesktopLaunchRequest& req)
       timer_(this) {
     SetMinSize({680, 480});
     settings_.load(settings_file_);
+    if (settings_.remember_window_size) SetSize({settings_.window_width, settings_.window_height});
     if (!req.bios.empty()) settings_.fds_bios = req.bios;
     for (const auto& f : req.extra_library_folders) {
         if (std::find(settings_.folders.begin(), settings_.folders.end(), f) == settings_.folders.end())

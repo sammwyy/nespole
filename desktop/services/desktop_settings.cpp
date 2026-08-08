@@ -89,6 +89,12 @@ void DesktopSettings::load(const std::filesystem::path& file) {
     if (doc.contains("check_updates") && doc["check_updates"].is_boolean()) check_updates = doc["check_updates"].get<bool>();
     if (doc.contains("card_zoom") && doc["card_zoom"].is_number_integer())
         card_zoom = std::clamp(doc["card_zoom"].get<int>(), 0, 2);
+    if (doc.contains("remember_window_size") && doc["remember_window_size"].is_boolean())
+        remember_window_size = doc["remember_window_size"].get<bool>();
+    if (doc.contains("window_width") && doc["window_width"].is_number_integer())
+        window_width = std::clamp(doc["window_width"].get<int>(), 680, 3840);
+    if (doc.contains("window_height") && doc["window_height"].is_number_integer())
+        window_height = std::clamp(doc["window_height"].get<int>(), 480, 2160);
     if (doc.contains("nes_keys_p1") && doc["nes_keys_p1"].is_array() && doc["nes_keys_p1"].size() == 8) {
         for (std::size_t i = 0; i < 8; ++i)
             if (doc["nes_keys_p1"][i].is_number_integer()) nes_keys[0][i] = doc["nes_keys_p1"][i].get<int>();
@@ -126,6 +132,9 @@ bool DesktopSettings::save(const std::filesystem::path& file) const {
     doc["online_covers"] = online_covers;
     doc["check_updates"] = check_updates;
     doc["card_zoom"] = card_zoom;
+    doc["remember_window_size"] = remember_window_size;
+    doc["window_width"] = window_width;
+    doc["window_height"] = window_height;
     doc["nes_keys_p1"] = nes_keys[0];
     doc["nes_keys_p2"] = nes_keys[1];
 
