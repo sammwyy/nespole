@@ -44,18 +44,24 @@ void DesktopSettings::load(const std::filesystem::path& file) {
     const auto doc = Json::parse(in, nullptr, false);
     if (!doc.is_object()) return;
 
-    if (const auto it = doc.find("recent"); it != doc.end() && it->is_array()) {
-        recent.clear();
-        for (const auto& item : *it) {
-            if (item.is_string()) {
-                const auto str = item.get<std::string>();
-                if (!str.empty()) recent.push_back(from_u8(str));
+    const auto read_paths = [&](const char* key, std::vector<std::filesystem::path>& out) {
+        if (const auto it = doc.find(key); it != doc.end() && it->is_array()) {
+            out.clear();
+            for (const auto& item : *it) {
+                if (item.is_string()) {
+                    const auto str = item.get<std::string>();
+                    if (!str.empty()) out.push_back(from_u8(str));
+                }
             }
         }
+    };
+    read_paths("folders", folders);
+    read_paths("recent", recent);
+    if (doc.contains("fds_bios") && doc["fds_bios"].is_string()) {
+        const auto b = doc["fds_bios"].get<std::string>();
+        if (!b.empty()) fds_bios = from_u8(b);
     }
     if (doc.contains("aspect_ratio") && doc["aspect_ratio"].is_boolean()) aspect_ratio = doc["aspect_ratio"].get<bool>();
-    if (doc.contains("aspect_mode") && doc["aspect_mode"].is_number_integer())
-        aspect_mode = std::clamp(doc["aspect_mode"].get<int>(), 0, 3);
     if (doc.contains("integer_scale") && doc["integer_scale"].is_boolean()) integer_scale = doc["integer_scale"].get<bool>();
     if (doc.contains("smooth_filter") && doc["smooth_filter"].is_boolean()) smooth_filter = doc["smooth_filter"].get<bool>();
     if (doc.contains("window_scale") && doc["window_scale"].is_number_integer())
@@ -77,6 +83,12 @@ void DesktopSettings::load(const std::filesystem::path& file) {
         pause_on_focus_loss = doc["pause_on_focus_loss"].get<bool>();
     if (doc.contains("enable_joystick") && doc["enable_joystick"].is_boolean())
         enable_joystick = doc["enable_joystick"].get<bool>();
+    if (doc.contains("gallery_mode") && doc["gallery_mode"].is_number_integer())
+        gallery_mode = doc["gallery_mode"].get<int>() == 0 ? GalleryViewMode::GridCards : GalleryViewMode::ListView;
+    if (doc.contains("online_covers") && doc["online_covers"].is_boolean()) online_covers = doc["online_covers"].get<bool>();
+    if (doc.contains("check_updates") && doc["check_updates"].is_boolean()) check_updates = doc["check_updates"].get<bool>();
+    if (doc.contains("card_zoom") && doc["card_zoom"].is_number_integer())
+        card_zoom = std::clamp(doc["card_zoom"].get<int>(), 0, 2);
     if (doc.contains("nes_keys_p1") && doc["nes_keys_p1"].is_array() && doc["nes_keys_p1"].size() == 8) {
         for (std::size_t i = 0; i < 8; ++i)
             if (doc["nes_keys_p1"][i].is_number_integer()) nes_keys[0][i] = doc["nes_keys_p1"][i].get<int>();
@@ -89,11 +101,14 @@ void DesktopSettings::load(const std::filesystem::path& file) {
 
 bool DesktopSettings::save(const std::filesystem::path& file) const {
     Json doc;
+    Json dirs = Json::array();
+    for (const auto& p : folders) dirs.push_back(to_u8(p));
+    doc["folders"] = std::move(dirs);
     Json rec = Json::array();
     for (const auto& p : recent) rec.push_back(to_u8(p));
     doc["recent"] = std::move(rec);
+    doc["fds_bios"] = to_u8(fds_bios);
     doc["aspect_ratio"] = aspect_ratio;
-    doc["aspect_mode"] = aspect_mode;
     doc["integer_scale"] = integer_scale;
     doc["smooth_filter"] = smooth_filter;
     doc["window_scale"] = window_scale;
@@ -107,6 +122,10 @@ bool DesktopSettings::save(const std::filesystem::path& file) const {
     doc["state_slot"] = state_slot;
     doc["pause_on_focus_loss"] = pause_on_focus_loss;
     doc["enable_joystick"] = enable_joystick;
+    doc["gallery_mode"] = static_cast<int>(gallery_mode);
+    doc["online_covers"] = online_covers;
+    doc["check_updates"] = check_updates;
+    doc["card_zoom"] = card_zoom;
     doc["nes_keys_p1"] = nes_keys[0];
     doc["nes_keys_p2"] = nes_keys[1];
 

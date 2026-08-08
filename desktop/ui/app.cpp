@@ -5,8 +5,12 @@
 #include "files/battery_file.hpp"
 #include "files/mods.hpp"
 #include "files/patch_file.hpp"
+#include "files/rom_registry.hpp"
+#include "nes/mapper_registry.hpp"
 #include "nes/nes.hpp"
+#include "nes/rom_header.hpp"
 #include "services/audio.hpp"
+#include "ui/gallery_panel.hpp"
 #include "ui/settings_window.hpp"
 #include "ui/wx_helpers.hpp"
 #include "version.hpp"
@@ -14,11 +18,13 @@
 #include <wx/app.h>
 #include <wx/dcbuffer.h>
 #include <wx/dcclient.h>
+#include <wx/dirdlg.h>
 #include <wx/dnd.h>
 #include <wx/filedlg.h>
 #include <wx/joystick.h>
 #include <wx/menu.h>
 #include <wx/msgdlg.h>
+#include <wx/simplebook.h>
 #include <wx/sizer.h>
 #include <wx/timer.h>
 #include <wx/wx.h>
@@ -28,7 +34,7 @@
 #include <cmath>
 #include <memory>
 #include <optional>
-#include <sstream>
+#include <set>
 #include <unordered_map>
 
 namespace nespole::desktop {
@@ -45,11 +51,16 @@ int normalize_wx_key(int key) {
 
 enum MenuId {
     IdOpenRom = wxID_HIGHEST + 100,
+    IdAddFolder,
+    IdRefreshLibrary,
+    IdCloseToGallery,
     IdSaveScreenshot,
     IdPreferences,
     IdPause,
     IdSoftReset,
     IdHardPower,
+    IdNextDiskSide,
+    IdEjectInsertDisk,
     IdSaveStateSlot,
     IdLoadStateSlot,
     IdUndoState,
@@ -101,6 +112,7 @@ public:
     ~MainFrame() override { timer_.Stop(); }
 
     bool open_rom(const fs::path& file, const std::vector<fs::path>& cli_patches = {});
+    void close_to_gallery();
     bool load_state_from_file(const fs::path& file);
     void draw_gameplay(wxDC& dc, const wxSize& size);
     void handle_key(int key, bool down);
@@ -113,9 +125,13 @@ private:
     void create_menus();
     void rebuild_recent_menu();
     void sync_menu_checks();
+    void scan_library();
     void prompt_open_rom();
+    void prompt_add_folder();
     void save_screenshot_dialog();
+    bool configure_fds_bios(System& target, std::string& error) const;
     bool save_battery(bool interactive);
+    void record_elapsed_playtime();
     void set_paused(bool p);
     void reset_or_power(bool hard);
     fs::path slot_state_path(int slot) const;
@@ -130,8 +146,12 @@ private:
     fs::path config_home_{config_dir()};
     fs::path settings_file_{config_home_ / "desktop_settings.json"};
     DesktopSettings settings_;
+    RomRegistry registry_;
     gui::Audio audio_;
     std::unique_ptr<wxJoystick> joystick_;
+
+    wxSimplebook* view_stack_{};
+    GalleryPanel* gallery_panel_{};
     GameplayCanvas* canvas_{};
     wxMenuBar* menu_bar_{};
     wxMenu* recent_menu_{};
@@ -140,6 +160,7 @@ private:
     std::unique_ptr<System> system_;
     BatteryFile battery_file_;
     fs::path current_rom_path_;
+    std::string base_rom_id_;
     std::string effective_rom_id_;
     std::string current_title_;
     std::optional<StateUndoSnapshot> state_undo_;
@@ -147,6 +168,7 @@ private:
 
     wxTimer timer_;
     Clock::time_point last_tick_{Clock::now()};
+    Clock::time_point session_started_{};
     double frame_accum_{};
     double fps_window_sec_{};
     unsigned fps_frames_{};
@@ -180,6 +202,10 @@ void GameplayCanvas::OnPaint(wxPaintEvent&) {
 
 void GameplayCanvas::OnKey(wxKeyEvent& ev) {
     if (ev.ControlDown() || ev.AltDown()) {
+        if (ev.GetEventType() == wxEVT_KEY_DOWN && ev.ControlDown() && normalize_wx_key(ev.GetKeyCode()) == 'W') {
+            owner_.close_to_gallery();
+            return;
+        }
         ev.Skip();
         return;
     }
@@ -194,11 +220,18 @@ bool CartridgeDropTarget::OnDropFiles(wxCoord, wxCoord, const wxArrayString& fil
 }
 
 MainFrame::MainFrame(const DesktopLaunchRequest& req)
-    : wxFrame(nullptr, wxID_ANY, "Nespole", wxDefaultPosition, {960, 720}),
+    : wxFrame(nullptr, wxID_ANY, "Nespole", wxDefaultPosition, {1020, 680}),
+      registry_(config_home_),
       audio_(req.null_audio),
       timer_(this) {
-    SetMinSize({580, 460});
+    SetMinSize({680, 480});
     settings_.load(settings_file_);
+    if (!req.bios.empty()) settings_.fds_bios = req.bios;
+    for (const auto& f : req.extra_library_folders) {
+        if (std::find(settings_.folders.begin(), settings_.folders.end(), f) == settings_.folders.end())
+            settings_.folders.push_back(f);
+    }
+
 #if wxUSE_JOYSTICK
     if (wxJoystick::GetNumberJoysticks() > 0) {
         auto js = std::make_unique<wxJoystick>(wxJOYSTICK1);
@@ -208,16 +241,32 @@ MainFrame::MainFrame(const DesktopLaunchRequest& req)
 
     create_menus();
     rebuild_recent_menu();
+
     auto* sizer = new wxBoxSizer(wxVERTICAL);
+    view_stack_ = new wxSimplebook(this, wxID_ANY);
+
+    GalleryPanel::Callbacks cb;
+    cb.on_launch_rom = [this](const fs::path& p) { open_rom(p); };
+    cb.on_toggle_favorite = [this](const LibraryGame& g) {
+        registry_.toggle_favorite(g.rom_id, g.title, g.path);
+        registry_.save();
+        scan_library();
+    };
+    gallery_panel_ = new GalleryPanel(view_stack_, std::move(cb));
     canvas_ = new GameplayCanvas(*this);
-    sizer->Add(canvas_, 1, wxEXPAND);
+
+    view_stack_->AddPage(gallery_panel_, "Library");
+    view_stack_->AddPage(canvas_, "Gameplay");
+    sizer->Add(view_stack_, 1, wxEXPAND);
     SetSizer(sizer);
 
     SetDropTarget(new CartridgeDropTarget(*this));
+    gallery_panel_->SetDropTarget(new CartridgeDropTarget(*this));
     canvas_->SetDropTarget(new CartridgeDropTarget(*this));
 
     CreateStatusBar(3);
-    SetStatusText("Ready", 0);
+    scan_library();
+    view_stack_->SetSelection(0);
 
     sync_menu_checks();
     Bind(wxEVT_TIMER, &MainFrame::on_timer, this);
@@ -229,11 +278,14 @@ void MainFrame::create_menus() {
     menu_bar_ = new wxMenuBar;
 
     auto* file_menu = new wxMenu;
-    file_menu->Append(IdOpenRom, "&Open ROM...\tCtrl+O");
+    file_menu->Append(IdOpenRom, "&Open Cartridge...\tCtrl+O");
     recent_menu_ = new wxMenu;
     file_menu->AppendSubMenu(recent_menu_, "Open &Recent");
+    file_menu->Append(IdAddFolder, "Add ROM &Folder...");
+    file_menu->Append(IdRefreshLibrary, "&Refresh Library\tF5");
     file_menu->AppendSeparator();
     file_menu->Append(IdSaveScreenshot, "Save &Screenshot...\tF12");
+    file_menu->Append(IdCloseToGallery, "&Close Game (Back to Library)\tCtrl+W");
     file_menu->AppendSeparator();
     file_menu->Append(IdPreferences, "&Preferences...\tCtrl+,");
     file_menu->AppendSeparator();
@@ -244,7 +296,7 @@ void MainFrame::create_menus() {
     emu_menu->Append(IdSoftReset, "&Soft Reset\tCtrl+R");
     emu_menu->Append(IdHardPower, "&Power Cycle\tCtrl+Shift+R");
     emu_menu->AppendSeparator();
-    emu_menu->Append(IdSaveStateSlot, "&Save State\tF5");
+    emu_menu->Append(IdSaveStateSlot, "&Save State\tShift+F5");
     emu_menu->Append(IdLoadStateSlot, "&Load State\tF7");
     emu_menu->Append(IdUndoState, "&Undo State\tCtrl+Z");
     auto* slot_sub = new wxMenu;
@@ -253,6 +305,9 @@ void MainFrame::create_menus() {
     emu_menu->AppendSubMenu(slot_sub, "State S&lot");
     emu_menu->Append(IdSaveStateFile, "Save State As...");
     emu_menu->Append(IdLoadStateFile, "Load State File...");
+    emu_menu->AppendSeparator();
+    emu_menu->Append(IdNextDiskSide, "Switch FDS Disk Side\tF6");
+    emu_menu->Append(IdEjectInsertDisk, "Eject / Insert FDS Disk");
 
     auto* video_menu = new wxMenu;
     video_menu->AppendCheckItem(IdFullScreen, "&Fullscreen\tF11");
@@ -275,11 +330,15 @@ void MainFrame::create_menus() {
     SetMenuBar(menu_bar_);
 
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { prompt_open_rom(); }, IdOpenRom);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { prompt_add_folder(); }, IdAddFolder);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { scan_library(); }, IdRefreshLibrary);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { close_to_gallery(); }, IdCloseToGallery);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { save_screenshot_dialog(); }, IdSaveScreenshot);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
         if (!settings_win_) {
-            settings_win_ = new SettingsWindow(this, settings_, [this]() {
+            settings_win_ = new SettingsWindow(this, settings_, [this](bool rescan) {
                 settings_.save(settings_file_);
+                if (rescan) scan_library();
                 sync_menu_checks();
                 canvas_->Refresh(false);
             });
@@ -290,6 +349,16 @@ void MainFrame::create_menus() {
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { if (system_) set_paused(!paused_); }, IdPause);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { reset_or_power(false); }, IdSoftReset);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { reset_or_power(true); }, IdHardPower);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        if (!system_ || !system_->is_fds() || !system_->disk_side_count()) return;
+        const auto cur = system_->inserted_disk_side();
+        system_->insert_disk_side(cur ? (*cur + 1) % system_->disk_side_count() : 0);
+    }, IdNextDiskSide);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        if (!system_ || !system_->is_fds()) return;
+        if (system_->inserted_disk_side()) system_->eject_disk();
+        else system_->insert_disk();
+    }, IdEjectInsertDisk);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { save_state_slot(settings_.state_slot); }, IdSaveStateSlot);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { load_state_slot(settings_.state_slot); }, IdLoadStateSlot);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { undo_last_state(); }, IdUndoState);
@@ -321,27 +390,12 @@ void MainFrame::create_menus() {
         ShowFullScreen(!IsFullScreen(), wxFULLSCREEN_NOBORDER | wxFULLSCREEN_NOCAPTION);
         sync_menu_checks();
     }, IdFullScreen);
-    Bind(wxEVT_MENU, [this](wxCommandEvent& e) {
-        settings_.aspect_ratio = e.IsChecked();
-        settings_.save(settings_file_);
-        canvas_->Refresh(false);
-    }, IdAspectRatio);
-    Bind(wxEVT_MENU, [this](wxCommandEvent& e) {
-        settings_.integer_scale = e.IsChecked();
-        settings_.save(settings_file_);
-        canvas_->Refresh(false);
-    }, IdIntegerScale);
-    Bind(wxEVT_MENU, [this](wxCommandEvent& e) {
-        settings_.smooth_filter = e.IsChecked();
-        settings_.save(settings_file_);
-        canvas_->Refresh(false);
-    }, IdSmoothFilter);
-    Bind(wxEVT_MENU, [this](wxCommandEvent& e) {
-        settings_.mute = e.IsChecked();
-        settings_.save(settings_file_);
-    }, IdMuteAudio);
+    Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.aspect_ratio = e.IsChecked(); settings_.save(settings_file_); canvas_->Refresh(false); }, IdAspectRatio);
+    Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.integer_scale = e.IsChecked(); settings_.save(settings_file_); canvas_->Refresh(false); }, IdIntegerScale);
+    Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.smooth_filter = e.IsChecked(); settings_.save(settings_file_); canvas_->Refresh(false); }, IdSmoothFilter);
+    Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.mute = e.IsChecked(); settings_.save(settings_file_); }, IdMuteAudio);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
-        wxMessageBox(wxString("Nespole ") + NESPOLE_VERSION + "\nNES / Famicom emulator.",
+        wxMessageBox(wxString("Nespole ") + NESPOLE_VERSION + "\nNES, Famicom, and FDS emulator.",
                      "About Nespole", wxOK | wxICON_INFORMATION, this);
     }, wxID_ABOUT);
 }
@@ -362,6 +416,7 @@ void MainFrame::rebuild_recent_menu() {
 void MainFrame::sync_menu_checks() {
     if (!menu_bar_) return;
     const bool loaded = system_ != nullptr;
+    menu_bar_->Enable(IdCloseToGallery, loaded);
     menu_bar_->Enable(IdSaveScreenshot, loaded);
     menu_bar_->Enable(IdPause, loaded);
     menu_bar_->Enable(IdSoftReset, loaded);
@@ -371,6 +426,8 @@ void MainFrame::sync_menu_checks() {
     menu_bar_->Enable(IdUndoState, loaded && state_undo_.has_value());
     menu_bar_->Enable(IdSaveStateFile, loaded);
     menu_bar_->Enable(IdLoadStateFile, loaded);
+    menu_bar_->Enable(IdNextDiskSide, loaded && system_->is_fds());
+    menu_bar_->Enable(IdEjectInsertDisk, loaded && system_->is_fds());
     menu_bar_->Check(IdPause, paused_);
     menu_bar_->Check(IdFullScreen, IsFullScreen());
     menu_bar_->Check(IdAspectRatio, settings_.aspect_ratio);
@@ -380,6 +437,68 @@ void MainFrame::sync_menu_checks() {
     menu_bar_->Check(IdSlotBase + std::clamp(settings_.state_slot, 1, 9) - 1, true);
 }
 
+void MainFrame::scan_library() {
+    std::vector<LibraryGame> list;
+    std::set<fs::path> seen;
+    for (const auto& folder : settings_.folders) {
+        std::error_code ec;
+        fs::recursive_directory_iterator it(folder, fs::directory_options::skip_permission_denied, ec), end;
+        while (it != end && !ec) {
+            std::error_code st_ec;
+            if (it->is_regular_file(st_ec) && is_supported_rom(it->path())) {
+                auto canon = fs::weakly_canonical(it->path(), st_ec);
+                if (st_ec) canon = it->path().lexically_normal();
+                if (seen.insert(canon).second) {
+                    const auto bytes = read_file_bytes(canon, max_rom_file_size);
+                    if (!bytes.empty()) {
+                        LibraryGame g;
+                        g.path = canon;
+                        g.rom_id = rom_id(bytes);
+                        g.title = path_utf8(canon.stem());
+                        g.filename = path_utf8(canon.filename());
+                        g.size_bytes = bytes.size();
+                        if (is_fds_file(canon) || nes::is_fds_image(bytes)) {
+                            g.system_label = "FDS";
+                            g.mapper_label = "FDS Disk";
+                        } else {
+                            g.system_label = "NES";
+                            const auto hdr_var = nes::parse_rom_header(bytes);
+                            if (const auto* hdr = std::get_if<nes::RomHeader>(&hdr_var)) {
+                                const auto* reg = nes::find_mapper({hdr->mapper, hdr->format == nes::RomFormat::Nes2 ? hdr->submapper : 0});
+                                g.mapper_label = reg ? ("Mapper " + std::to_string(hdr->mapper) + " (" + std::string(reg->name) + ")")
+                                                     : ("Mapper " + std::to_string(hdr->mapper));
+                            }
+                        }
+                        if (const auto* meta = registry_.find(g.rom_id)) {
+                            g.favorite = meta->favorite;
+                            g.play_seconds = meta->play_seconds;
+                        }
+                        list.push_back(std::move(g));
+                    }
+                }
+            }
+            it.increment(ec);
+        }
+    }
+    gallery_panel_->set_games(std::move(list));
+    if (!system_) SetStatusText(wxString::Format("%zu cartridges in library", gallery_panel_->total_count()), 0);
+}
+
+bool MainFrame::configure_fds_bios(System& target, std::string& error) const {
+    fs::path bios_path = settings_.fds_bios;
+    if (bios_path.empty()) {
+        const auto fallback = config_home_ / "disksys.rom";
+        std::error_code ec;
+        if (fs::is_regular_file(fallback, ec)) bios_path = fallback;
+    }
+    if (bios_path.empty()) {
+        error = "FDS BIOS (disksys.rom) is not configured in Preferences -> Paths & BIOS.";
+        return false;
+    }
+    const auto bios = read_file_bytes(bios_path, nes::fds_bios_size + 1);
+    return !bios.empty() && target.set_fds_bios(bios, error);
+}
+
 bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_patches) {
     auto raw_bytes = read_file_bytes(file, max_rom_file_size);
     if (raw_bytes.empty()) {
@@ -387,19 +506,28 @@ bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_
         return false;
     }
     if (!save_battery(true)) return false;
+    record_elapsed_playtime();
 
+    const std::string orig_id = rom_id(raw_bytes);
     auto working = raw_bytes;
     std::string err;
+    const auto saved_mods = ModLibrary(config_home_, orig_id).list();
+    if (std::any_of(saved_mods.begin(), saved_mods.end(), [](const Mod& m) { return m.enabled; })) {
+        auto patched = ModLibrary::apply(working, saved_mods, err);
+        if (!patched) { wxMessageBox(wx_utf8(err), "Nespole", wxOK | wxICON_ERROR, this); return false; }
+        working = std::move(*patched);
+    }
     for (const auto& pfile : cli_patches) {
         auto patched = apply_patch_file(working, pfile, err);
-        if (!patched) {
-            wxMessageBox(wx_utf8(err), "Nespole", wxOK | wxICON_ERROR, this);
-            return false;
-        }
+        if (!patched) { wxMessageBox(wx_utf8(err), "Nespole", wxOK | wxICON_ERROR, this); return false; }
         working = std::move(*patched);
     }
 
     auto next = std::make_unique<nes::Nes>();
+    if ((is_fds_file(file) || nes::is_fds_image(working)) && !configure_fds_bios(*next, err)) {
+        wxMessageBox(wx_utf8(err), "Nespole", wxOK | wxICON_ERROR, this);
+        return false;
+    }
     const std::span<const std::uint8_t> orig_span = working != raw_bytes ? std::span<const std::uint8_t>(raw_bytes) : std::span<const std::uint8_t>{};
     if (!next->load_patched_rom(working, orig_span, err)) {
         wxMessageBox(wx_utf8(err), "Nespole", wxOK | wxICON_ERROR, this);
@@ -412,7 +540,7 @@ bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_
 
     fs::path sram_path = canon;
     sram_path += ".sav";
-    BatteryFile battery(std::move(sram_path), *next);
+    BatteryFile battery(std::move(sram_path), *next, config_home_ / "datach.eeprom");
     if (!battery.load(*next)) {
         wxMessageBox("Corrupt or mismatched SRAM save file.", "Nespole", wxOK | wxICON_ERROR, this);
         return false;
@@ -422,8 +550,13 @@ bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_
     battery_file_ = std::move(battery);
     system_ = std::move(next);
     current_rom_path_ = canon;
+    base_rom_id_ = orig_id;
     effective_rom_id_ = rom_id(working);
     current_title_ = path_utf8(canon.stem());
+    session_started_ = Clock::now();
+
+    registry_.touch(base_rom_id_, current_title_, canon);
+    registry_.save();
 
     std::erase(settings_.recent, canon);
     settings_.recent.insert(settings_.recent.begin(), canon);
@@ -436,6 +569,7 @@ bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_
     keys_down_.clear();
     audio_.flush();
 
+    view_stack_->SetSelection(1);
     SetTitle("Nespole - " + wx_utf8(current_title_));
     SetStatusText(wx_utf8(current_title_), 0);
     SetStatusText("Running", 1);
@@ -443,6 +577,34 @@ bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_
     canvas_->SetFocus();
     canvas_->Refresh(false);
     return true;
+}
+
+void MainFrame::close_to_gallery() {
+    if (!system_) return;
+    if (!save_battery(true)) return;
+    record_elapsed_playtime();
+    if (IsFullScreen()) ShowFullScreen(false);
+    state_undo_.reset();
+    system_.reset();
+    current_rom_path_.clear();
+    current_title_.clear();
+    paused_ = false;
+    audio_.flush();
+    scan_library();
+    view_stack_->SetSelection(0);
+    SetTitle("Nespole");
+    SetStatusText("Idle", 1);
+    sync_menu_checks();
+}
+
+void MainFrame::record_elapsed_playtime() {
+    if (!system_ || base_rom_id_.empty()) return;
+    const auto secs = std::chrono::duration_cast<std::chrono::seconds>(Clock::now() - session_started_).count();
+    if (secs > 0) {
+        registry_.record_play_session(base_rom_id_, static_cast<std::uint64_t>(secs));
+        registry_.save();
+    }
+    session_started_ = Clock::now();
 }
 
 fs::path MainFrame::slot_state_path(int slot) const {
@@ -512,9 +674,22 @@ void MainFrame::apply_launch_post_actions(const DesktopLaunchRequest& req) {
 }
 
 void MainFrame::prompt_open_rom() {
-    wxFileDialog dlg(this, "Open NES Cartridge", wxEmptyString, wxEmptyString,
-                     "NES ROMs (*.nes)|*.nes|All files (*.*)|*.*", wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+    wxFileDialog dlg(this, "Open Cartridge or Disk Image", wxEmptyString, wxEmptyString,
+                     "NES / FDS ROMs (*.nes;*.fds;*.qd)|*.nes;*.fds;*.qd|All files (*.*)|*.*",
+                     wxFD_OPEN | wxFD_FILE_MUST_EXIST);
     if (dlg.ShowModal() == wxID_OK) open_rom(path_from_wx(dlg.GetPath()));
+}
+
+void MainFrame::prompt_add_folder() {
+    wxDirDialog dlg(this, "Add ROM Folder");
+    if (dlg.ShowModal() != wxID_OK) return;
+    auto folder = path_from_wx(dlg.GetPath());
+    if (std::find(settings_.folders.begin(), settings_.folders.end(), folder) == settings_.folders.end()) {
+        settings_.folders.push_back(std::move(folder));
+        settings_.save(settings_file_);
+        scan_library();
+        if (settings_win_ && settings_win_->IsShown()) settings_win_->refresh_from_settings();
+    }
 }
 
 void MainFrame::save_screenshot_dialog() {
@@ -556,7 +731,10 @@ void MainFrame::handle_key(int key, bool down) {
     if (!down) return;
     if (k == WXK_ESCAPE && system_) set_paused(!paused_);
     else if (k == WXK_F5) save_state_slot(settings_.state_slot);
-    else if (k == WXK_F7) load_state_slot(settings_.state_slot);
+    else if (k == WXK_F6 && system_ && system_->is_fds() && system_->disk_side_count()) {
+        const auto cur = system_->inserted_disk_side();
+        system_->insert_disk_side(cur ? (*cur + 1) % system_->disk_side_count() : 0);
+    } else if (k == WXK_F7) load_state_slot(settings_.state_slot);
     else if (k == WXK_F11) {
         ShowFullScreen(!IsFullScreen(), wxFULLSCREEN_NOBORDER | wxFULLSCREEN_NOCAPTION);
         sync_menu_checks();
@@ -670,6 +848,7 @@ void MainFrame::draw_gameplay(wxDC& dc, const wxSize& size) {
 void MainFrame::on_close(wxCloseEvent& ev) {
     if (closing_) { ev.Skip(); return; }
     save_battery(false);
+    record_elapsed_playtime();
     settings_.save(settings_file_);
     closing_ = true;
     timer_.Stop();

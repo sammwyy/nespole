@@ -2,6 +2,8 @@
 #include "ui/wx_helpers.hpp"
 
 #include <wx/dialog.h>
+#include <wx/dirdlg.h>
+#include <wx/filedlg.h>
 #include <wx/sizer.h>
 #include <wx/statbox.h>
 #include <wx/stattext.h>
@@ -71,6 +73,7 @@ SettingsWindow::SettingsWindow(wxWindow* parent, DesktopSettings& settings, Chan
     tabs_->AddPage(build_render_page(tabs_), "Video");
     tabs_->AddPage(build_audio_page(tabs_), "Audio");
     tabs_->AddPage(build_input_page(tabs_), "Controllers");
+    tabs_->AddPage(build_directories_page(tabs_), "Paths && BIOS");
 
     auto* footer = new wxBoxSizer(wxHORIZONTAL);
     auto* reset_btn = new wxButton(panel, wxID_RESET, "Restore Defaults");
@@ -88,11 +91,15 @@ SettingsWindow::SettingsWindow(wxWindow* parent, DesktopSettings& settings, Chan
     SetSizer(outer);
 
     reset_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        auto folders = settings_.folders;
         auto rec = settings_.recent;
+        auto bios = settings_.fds_bios;
         settings_ = DesktopSettings::defaults();
+        settings_.folders = std::move(folders);
         settings_.recent = std::move(rec);
+        settings_.fds_bios = std::move(bios);
         refresh_from_settings();
-        notify_changed();
+        notify_changed(false);
     });
     close_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { Hide(); });
     Bind(wxEVT_CLOSE_WINDOW, [this](wxCloseEvent& ev) {
@@ -111,8 +118,8 @@ void SettingsWindow::open_category(SettingsCategory category) {
     Raise();
 }
 
-void SettingsWindow::notify_changed() {
-    if (!syncing_ && on_change_) on_change_();
+void SettingsWindow::notify_changed(bool rescan) {
+    if (!syncing_ && on_change_) on_change_(rescan);
 }
 
 int SettingsWindow::prompt_key_capture(const wxString& action_name, int current_key) {
@@ -217,6 +224,69 @@ wxPanel* SettingsWindow::build_input_page(wxWindow* parent) {
     return page;
 }
 
+wxPanel* SettingsWindow::build_directories_page(wxWindow* parent) {
+    auto* page = new wxPanel(parent, wxID_ANY);
+    auto* sizer = new wxBoxSizer(wxVERTICAL);
+
+    auto* lib_box = new wxStaticBoxSizer(wxVERTICAL, page, "ROM Search Directories");
+    lb_folders_ = new wxListBox(page, wxID_ANY);
+    auto* btn_row = new wxBoxSizer(wxHORIZONTAL);
+    auto* add_btn = new wxButton(page, wxID_ANY, "Add Folder...");
+    auto* rem_btn = new wxButton(page, wxID_ANY, "Remove Selected");
+    btn_row->Add(add_btn, 0, wxRIGHT, 8);
+    btn_row->Add(rem_btn, 0);
+    lib_box->Add(lb_folders_, 1, wxEXPAND | wxALL, 10);
+    lib_box->Add(btn_row, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+
+    auto* bios_box = new wxStaticBoxSizer(wxVERTICAL, page, "FDS BIOS (disksys.rom)");
+    auto* bios_row = new wxBoxSizer(wxHORIZONTAL);
+    txt_bios_ = new wxTextCtrl(page, wxID_ANY, wxEmptyString, wxDefaultPosition, wxDefaultSize, wxTE_READONLY);
+    auto* browse_bios = new wxButton(page, wxID_ANY, "Browse...");
+    bios_row->Add(txt_bios_, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    bios_row->Add(browse_bios, 0);
+    bios_box->Add(bios_row, 0, wxEXPAND | wxALL, 10);
+
+    sizer->Add(lib_box, 1, wxEXPAND | wxALL, 12);
+    sizer->Add(bios_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 12);
+    page->SetSizer(sizer);
+
+    add_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        wxDirDialog dlg(this, "Choose ROM Folder");
+        if (dlg.ShowModal() != wxID_OK) return;
+        auto folder = path_from_wx(dlg.GetPath());
+        if (std::find(settings_.folders.begin(), settings_.folders.end(), folder) == settings_.folders.end()) {
+            settings_.folders.push_back(std::move(folder));
+            refresh_directories_list();
+            notify_changed(true);
+        }
+    });
+    rem_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        const int sel = lb_folders_->GetSelection();
+        if (sel >= 0 && static_cast<std::size_t>(sel) < settings_.folders.size()) {
+            settings_.folders.erase(settings_.folders.begin() + sel);
+            refresh_directories_list();
+            notify_changed(true);
+        }
+    });
+    browse_bios->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        wxFileDialog dlg(this, "Select FDS BIOS", wxEmptyString, "disksys.rom",
+                         "BIOS ROM (*.rom;*.bin)|*.rom;*.bin|All files (*.*)|*.*", wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+        if (dlg.ShowModal() == wxID_OK) {
+            settings_.fds_bios = path_from_wx(dlg.GetPath());
+            txt_bios_->SetValue(wx_from_path(settings_.fds_bios));
+            notify_changed(false);
+        }
+    });
+    return page;
+}
+
+void SettingsWindow::refresh_directories_list() {
+    if (!lb_folders_) return;
+    lb_folders_->Clear();
+    for (const auto& f : settings_.folders) lb_folders_->Append(wx_from_path(f));
+    if (txt_bios_) txt_bios_->SetValue(wx_from_path(settings_.fds_bios));
+}
+
 void SettingsWindow::refresh_from_settings() {
     syncing_ = true;
     ch_scale_->SetSelection(std::clamp(settings_.window_scale, 0, 6));
@@ -233,6 +303,7 @@ void SettingsWindow::refresh_from_settings() {
     for (std::size_t p = 0; p < 2; ++p)
         for (std::size_t b = 0; b < 8; ++b)
             btn_keys_[p][b]->SetLabel(wx_utf8(key_code_label(settings_.nes_keys[p][b])));
+    refresh_directories_list();
     syncing_ = false;
 }
 
