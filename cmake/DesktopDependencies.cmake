@@ -53,6 +53,9 @@ if(NESPOLE_BUILD_DESKTOP)
         https://codeload.github.com/mackron/miniaudio/tar.gz/refs/tags/0.11.22
         bcb07bfb27e6fa94d34da73ba2d5642d4940b208ec2a660dbf4e52e6b7cd492f
         SOURCE_SUBDIR unused)
+    nespole_desktop_dep(stb
+        https://codeload.github.com/nothings/stb/tar.gz/6b5799bae8a1fe3792691ef4b72ae26434c3e799
+        87e9ecd2d2e0cb8fa35bf5a93ea6ca3999595ea4f0a4738ed1aac0a34cbd4da9)
 
     find_package(Threads REQUIRED)
     add_library(nespole_miniaudio STATIC "${miniaudio_SOURCE_DIR}/miniaudio.c")
