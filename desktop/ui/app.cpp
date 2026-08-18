@@ -10,6 +10,8 @@
 #include "nes/nes.hpp"
 #include "nes/rom_header.hpp"
 #include "services/audio.hpp"
+#include "services/covers.hpp"
+#include "services/updates.hpp"
 #include "ui/gallery_panel.hpp"
 #include "ui/settings_window.hpp"
 #include "ui/wx_helpers.hpp"
@@ -147,6 +149,8 @@ private:
     fs::path settings_file_{config_home_ / "desktop_settings.json"};
     DesktopSettings settings_;
     RomRegistry registry_;
+    gui::CoverLoader cover_loader_;
+    std::unique_ptr<gui::UpdateCheck> update_check_;
     gui::Audio audio_;
     std::unique_ptr<wxJoystick> joystick_;
 
@@ -222,11 +226,14 @@ bool CartridgeDropTarget::OnDropFiles(wxCoord, wxCoord, const wxArrayString& fil
 MainFrame::MainFrame(const DesktopLaunchRequest& req)
     : wxFrame(nullptr, wxID_ANY, "Nespole", wxDefaultPosition, {1020, 680}),
       registry_(config_home_),
+      cover_loader_(config_home_ / "covers"),
       audio_(req.null_audio),
       timer_(this) {
     SetMinSize({680, 480});
     settings_.load(settings_file_);
     if (settings_.remember_window_size) SetSize({settings_.window_width, settings_.window_height});
+    cover_loader_.set_online(settings_.online_covers);
+    if (settings_.check_updates) update_check_ = std::make_unique<gui::UpdateCheck>();
     if (!req.bios.empty()) settings_.fds_bios = req.bios;
     for (const auto& f : req.extra_library_folders) {
         if (std::find(settings_.folders.begin(), settings_.folders.end(), f) == settings_.folders.end())
@@ -253,7 +260,11 @@ MainFrame::MainFrame(const DesktopLaunchRequest& req)
         registry_.save();
         scan_library();
     };
-    gallery_panel_ = new GalleryPanel(view_stack_, std::move(cb));
+    cb.on_view_mode_changed = [this](GalleryViewMode m) {
+        settings_.gallery_mode = m;
+        settings_.save(settings_file_);
+    };
+    gallery_panel_ = new GalleryPanel(view_stack_, cover_loader_, std::move(cb));
     canvas_ = new GameplayCanvas(*this);
 
     view_stack_->AddPage(gallery_panel_, "Library");
@@ -458,6 +469,7 @@ void MainFrame::scan_library() {
                         g.title = path_utf8(canon.stem());
                         g.filename = path_utf8(canon.filename());
                         g.size_bytes = bytes.size();
+                        g.cover_system = gui::cover_system(lower_str(path_utf8(canon.extension())), g.title);
                         if (is_fds_file(canon) || nes::is_fds_image(bytes)) {
                             g.system_label = "FDS";
                             g.mapper_label = "FDS Disk";
@@ -481,7 +493,7 @@ void MainFrame::scan_library() {
             it.increment(ec);
         }
     }
-    gallery_panel_->set_games(std::move(list));
+    gallery_panel_->set_games(std::move(list), settings_.gallery_mode);
     if (!system_) SetStatusText(wxString::Format("%zu cartridges in library", gallery_panel_->total_count()), 0);
 }
 
@@ -779,6 +791,7 @@ std::uint16_t MainFrame::compute_input_mask(unsigned port) const {
 }
 
 void MainFrame::on_timer(wxTimerEvent&) {
+    gallery_panel_->poll_covers();
     const auto now = Clock::now();
     const double elapsed = std::chrono::duration<double>(now - last_tick_).count();
     last_tick_ = now;
@@ -849,6 +862,11 @@ void MainFrame::draw_gameplay(wxDC& dc, const wxSize& size) {
 void MainFrame::on_close(wxCloseEvent& ev) {
     if (closing_) { ev.Skip(); return; }
     save_battery(false);
+    if (!IsFullScreen() && !IsMaximized()) {
+        const auto sz = GetSize();
+        settings_.window_width = sz.x;
+        settings_.window_height = sz.y;
+    }
     record_elapsed_playtime();
     settings_.save(settings_file_);
     closing_ = true;
