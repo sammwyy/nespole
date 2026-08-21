@@ -5,6 +5,7 @@
 
 namespace nespole::nes {
 
+std::span<const MapperRegistration> action53_registrations();
 std::span<const MapperRegistration> ave_registrations();
 std::span<const MapperRegistration> axrom_registrations();
 std::span<const MapperRegistration> bandai_registrations();
@@ -13,11 +14,14 @@ std::span<const MapperRegistration> camerica_registrations();
 std::span<const MapperRegistration> cnrom_registrations();
 std::span<const MapperRegistration> cprom_registrations();
 std::span<const MapperRegistration> daou_registrations();
+std::span<const MapperRegistration> drip_game_registrations();
 std::span<const MapperRegistration> fds_port_registrations();
+std::span<const MapperRegistration> gtrom_registrations();
 std::span<const MapperRegistration> gxrom_registrations();
 std::span<const MapperRegistration> irem_registrations();
 std::span<const MapperRegistration> jaleco_registrations();
 std::span<const MapperRegistration> kaiser_fds_registrations();
+std::span<const MapperRegistration> magic_floor_registrations();
 std::span<const MapperRegistration> mmc1_registrations();
 std::span<const MapperRegistration> mmc2_mmc4_registrations();
 std::span<const MapperRegistration> mmc3_registrations();
@@ -29,10 +33,12 @@ std::span<const MapperRegistration> namco163_registrations();
 std::span<const MapperRegistration> namco175_340_registrations();
 std::span<const MapperRegistration> nrom_registrations();
 std::span<const MapperRegistration> rambo1_registrations();
+std::span<const MapperRegistration> sealie_registrations();
 std::span<const MapperRegistration> sunsoft_registrations();
 std::span<const MapperRegistration> sunsoft_fme7_registrations();
 std::span<const MapperRegistration> taito_registrations();
 std::span<const MapperRegistration> taito_x1_registrations();
+std::span<const MapperRegistration> unrom512_registrations();
 std::span<const MapperRegistration> uxrom_registrations();
 std::span<const MapperRegistration> vrc1_registrations();
 std::span<const MapperRegistration> vrc2_vrc4_registrations();
@@ -45,7 +51,7 @@ std::span<const MapperRegistration> whirlwind_manu_registrations();
 std::span<const MapperRegistration> mapper_registry() {
     static const auto entries = [] {
         std::vector<MapperRegistration> result;
-        for (auto family : {ave_registrations, axrom_registrations, bandai_registrations, bandai_discrete_registrations, camerica_registrations, cnrom_registrations, cprom_registrations, daou_registrations, fds_port_registrations, gxrom_registrations, irem_registrations, jaleco_registrations, kaiser_fds_registrations, mmc1_registrations, mmc2_mmc4_registrations, mmc3_registrations, mmc3_board_registrations, mmc5_registrations, multiport_fds_registrations, namco108_registrations, namco163_registrations, namco175_340_registrations, nrom_registrations, rambo1_registrations, sunsoft_registrations, sunsoft_fme7_registrations, taito_registrations, taito_x1_registrations, uxrom_registrations, vrc1_registrations, vrc2_vrc4_registrations, vrc3_registrations, vrc6_registrations, vrc7_registrations, vs_unisystem_registrations, whirlwind_manu_registrations}) {
+        for (auto family : {action53_registrations, ave_registrations, axrom_registrations, bandai_registrations, bandai_discrete_registrations, camerica_registrations, cnrom_registrations, cprom_registrations, daou_registrations, drip_game_registrations, fds_port_registrations, gtrom_registrations, gxrom_registrations, irem_registrations, jaleco_registrations, kaiser_fds_registrations, magic_floor_registrations, mmc1_registrations, mmc2_mmc4_registrations, mmc3_registrations, mmc3_board_registrations, mmc5_registrations, multiport_fds_registrations, namco108_registrations, namco163_registrations, namco175_340_registrations, nrom_registrations, rambo1_registrations, sealie_registrations, sunsoft_registrations, sunsoft_fme7_registrations, taito_registrations, taito_x1_registrations, unrom512_registrations, uxrom_registrations, vrc1_registrations, vrc2_vrc4_registrations, vrc3_registrations, vrc6_registrations, vrc7_registrations, vs_unisystem_registrations, whirlwind_manu_registrations}) {
             const auto regs = family();
             result.insert(result.end(), regs.begin(), regs.end());
         }
