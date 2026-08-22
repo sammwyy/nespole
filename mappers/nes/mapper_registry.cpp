@@ -12,12 +12,15 @@ std::span<const MapperRegistration> bandai_registrations();
 std::span<const MapperRegistration> bandai_discrete_registrations();
 std::span<const MapperRegistration> camerica_registrations();
 std::span<const MapperRegistration> cnrom_registrations();
+std::span<const MapperRegistration> coolgirl_registrations();
 std::span<const MapperRegistration> cprom_registrations();
 std::span<const MapperRegistration> daou_registrations();
 std::span<const MapperRegistration> drip_game_registrations();
 std::span<const MapperRegistration> fds_port_registrations();
 std::span<const MapperRegistration> gtrom_registrations();
 std::span<const MapperRegistration> gxrom_registrations();
+std::span<const MapperRegistration> homebrew_multicart_registrations();
+std::span<const MapperRegistration> impact_soft_registrations();
 std::span<const MapperRegistration> irem_registrations();
 std::span<const MapperRegistration> jaleco_registrations();
 std::span<const MapperRegistration> kaiser_fds_registrations();
@@ -51,7 +54,7 @@ std::span<const MapperRegistration> whirlwind_manu_registrations();
 std::span<const MapperRegistration> mapper_registry() {
     static const auto entries = [] {
         std::vector<MapperRegistration> result;
-        for (auto family : {action53_registrations, ave_registrations, axrom_registrations, bandai_registrations, bandai_discrete_registrations, camerica_registrations, cnrom_registrations, cprom_registrations, daou_registrations, drip_game_registrations, fds_port_registrations, gtrom_registrations, gxrom_registrations, irem_registrations, jaleco_registrations, kaiser_fds_registrations, magic_floor_registrations, mmc1_registrations, mmc2_mmc4_registrations, mmc3_registrations, mmc3_board_registrations, mmc5_registrations, multiport_fds_registrations, namco108_registrations, namco163_registrations, namco175_340_registrations, nrom_registrations, rambo1_registrations, sealie_registrations, sunsoft_registrations, sunsoft_fme7_registrations, taito_registrations, taito_x1_registrations, unrom512_registrations, uxrom_registrations, vrc1_registrations, vrc2_vrc4_registrations, vrc3_registrations, vrc6_registrations, vrc7_registrations, vs_unisystem_registrations, whirlwind_manu_registrations}) {
+        for (auto family : {action53_registrations, ave_registrations, axrom_registrations, bandai_registrations, bandai_discrete_registrations, camerica_registrations, cnrom_registrations, coolgirl_registrations, cprom_registrations, daou_registrations, drip_game_registrations, fds_port_registrations, gtrom_registrations, gxrom_registrations, homebrew_multicart_registrations, impact_soft_registrations, irem_registrations, jaleco_registrations, kaiser_fds_registrations, magic_floor_registrations, mmc1_registrations, mmc2_mmc4_registrations, mmc3_registrations, mmc3_board_registrations, mmc5_registrations, multiport_fds_registrations, namco108_registrations, namco163_registrations, namco175_340_registrations, nrom_registrations, rambo1_registrations, sealie_registrations, sunsoft_registrations, sunsoft_fme7_registrations, taito_registrations, taito_x1_registrations, unrom512_registrations, uxrom_registrations, vrc1_registrations, vrc2_vrc4_registrations, vrc3_registrations, vrc6_registrations, vrc7_registrations, vs_unisystem_registrations, whirlwind_manu_registrations}) {
             const auto regs = family();
             result.insert(result.end(), regs.begin(), regs.end());
         }
