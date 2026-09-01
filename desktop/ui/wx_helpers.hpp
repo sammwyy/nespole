@@ -49,7 +49,7 @@ inline bool is_fds_file(const std::filesystem::path& file) {
 
 inline bool is_supported_rom(const std::filesystem::path& file) {
     const auto ext = lower_str(path_utf8(file.extension()));
-    return ext == ".nes" || is_fds_file(file);
+    return ext == ".nes" || is_fds_file(file) || ext == ".sfc" || ext == ".smc";
 }
 
 inline std::vector<std::uint8_t> read_file_bytes(const std::filesystem::path& path, std::uintmax_t limit) {

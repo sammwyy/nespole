@@ -8,6 +8,7 @@
 #include "files/rom_registry.hpp"
 #include "nes/mapper_registry.hpp"
 #include "nes/nes.hpp"
+#include "snes/snes.hpp"
 #include "nes/rom_header.hpp"
 #include "services/audio.hpp"
 #include "services/covers.hpp"
@@ -536,7 +537,10 @@ bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_
         working = std::move(*patched);
     }
 
-    auto next = std::make_unique<nes::Nes>();
+    std::unique_ptr<System> next;
+    const auto ext = lower_str(path_utf8(file.extension()));
+    if (ext == ".sfc" || ext == ".smc") next = std::make_unique<snes::Snes>();
+    else next = std::make_unique<nes::Nes>();
     if ((is_fds_file(file) || nes::is_fds_image(working)) && !configure_fds_bios(*next, err)) {
         wxMessageBox(wx_utf8(err), "Nespole", wxOK | wxICON_ERROR, this);
         return false;
