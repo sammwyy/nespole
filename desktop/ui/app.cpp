@@ -13,6 +13,7 @@
 #include "services/audio.hpp"
 #include "services/covers.hpp"
 #include "services/updates.hpp"
+#include "ui/debugger_windows.hpp"
 #include "ui/gallery_panel.hpp"
 #include "ui/settings_window.hpp"
 #include "ui/wx_helpers.hpp"
@@ -74,6 +75,8 @@ enum MenuId {
     IdAspectRatio,
     IdSmoothFilter,
     IdMuteAudio,
+    IdToolCpuDebugger,
+    IdToolMemoryViewer,
     IdSlotBase,
     IdSlotLast = IdSlotBase + 8,
     IdRecentBase,
@@ -161,6 +164,8 @@ private:
     wxMenuBar* menu_bar_{};
     wxMenu* recent_menu_{};
     SettingsWindow* settings_win_{};
+    CpuDebuggerWindow* cpu_debug_win_{};
+    MemoryViewerWindow* mem_debug_win_{};
 
     std::unique_ptr<System> system_;
     BatteryFile battery_file_;
@@ -332,6 +337,10 @@ void MainFrame::create_menus() {
     auto* audio_menu = new wxMenu;
     audio_menu->AppendCheckItem(IdMuteAudio, "&Mute Audio\tCtrl+M");
 
+    auto* tools_menu = new wxMenu;
+    tools_menu->Append(IdToolCpuDebugger, "&CPU Debugger...\tF9");
+    tools_menu->Append(IdToolMemoryViewer, "&Memory Inspector...\tF10");
+
     auto* help_menu = new wxMenu;
     help_menu->Append(wxID_ABOUT, "&About Nespole");
 
@@ -339,6 +348,7 @@ void MainFrame::create_menus() {
     menu_bar_->Append(emu_menu, "&Emulation");
     menu_bar_->Append(video_menu, "&Video");
     menu_bar_->Append(audio_menu, "&Audio");
+    menu_bar_->Append(tools_menu, "&Tools");
     menu_bar_->Append(help_menu, "&Help");
     SetMenuBar(menu_bar_);
 
@@ -407,6 +417,31 @@ void MainFrame::create_menus() {
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.integer_scale = e.IsChecked(); settings_.save(settings_file_); canvas_->Refresh(false); }, IdIntegerScale);
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.smooth_filter = e.IsChecked(); settings_.save(settings_file_); canvas_->Refresh(false); }, IdSmoothFilter);
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.mute = e.IsChecked(); settings_.save(settings_file_); }, IdMuteAudio);
+    const auto ensure_debuggers = [this]() {
+        if (cpu_debug_win_) return;
+        EmulatorHostBridge host;
+        host.system = [this]() -> System* { return system_.get(); };
+        host.is_paused = [this]() { return paused_; };
+        host.set_paused = [this](bool p) { set_paused(p); };
+        host.on_frame_stepped = [this]() {
+            canvas_->Refresh(false);
+            if (mem_debug_win_ && mem_debug_win_->IsShown()) mem_debug_win_->refresh_view();
+        };
+        cpu_debug_win_ = new CpuDebuggerWindow(this, host);
+        mem_debug_win_ = new MemoryViewerWindow(this, host);
+    };
+    Bind(wxEVT_MENU, [this, ensure_debuggers](wxCommandEvent&) {
+        ensure_debuggers();
+        cpu_debug_win_->refresh_view();
+        cpu_debug_win_->Show();
+        cpu_debug_win_->Raise();
+    }, IdToolCpuDebugger);
+    Bind(wxEVT_MENU, [this, ensure_debuggers](wxCommandEvent&) {
+        ensure_debuggers();
+        mem_debug_win_->refresh_view();
+        mem_debug_win_->Show();
+        mem_debug_win_->Raise();
+    }, IdToolMemoryViewer);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
         wxMessageBox(wxString("Nespole ") + NESPOLE_VERSION + "\nNES, Famicom, and FDS emulator.",
                      "About Nespole", wxOK | wxICON_INFORMATION, this);
@@ -812,15 +847,19 @@ void MainFrame::on_timer(wxTimerEvent&) {
 
     frame_accum_ += std::min(elapsed, 0.05) * system_->frame_rate() * (active_speed / 100.0);
     unsigned ran = 0;
-    while (frame_accum_ >= 1.0 && ran < 4) {
+    InstructionHook hook;
+    if (cpu_debug_win_) hook = cpu_debug_win_->instruction_hook(paused_);
+    while (frame_accum_ >= 1.0 && !paused_ && ran < 4) {
         system_->set_input(0, compute_input_mask(0));
         system_->set_input(1, compute_input_mask(1));
-        system_->run_frame();
-        audio_.push(system_->audio_samples(), system_->sample_channels());
+        system_->run_frame(hook);
+        if (!paused_) audio_.push(system_->audio_samples(), system_->sample_channels());
+        else audio_.flush();
         frame_accum_ -= 1.0;
         ++ran;
         ++fps_frames_;
     }
+    if (paused_ && cpu_debug_win_) cpu_debug_win_->refresh_view();
     if (ran > 0) canvas_->Refresh(false);
 
     fps_window_sec_ += elapsed;
