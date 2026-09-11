@@ -64,6 +64,8 @@ struct Snes {
   // misc
   bool fastMem;
   uint8_t openBus;
+  uint8_t (*cheatHook)(void* user, uint32_t adr, uint8_t val);
+  void* cheatUser;
 };
 
 Snes* snes_init(void);

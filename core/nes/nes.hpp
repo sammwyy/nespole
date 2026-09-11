@@ -86,6 +86,7 @@ public:
         ppu_.show_background = background;
         ppu_.show_sprites = sprites;
     }
+    void set_cheats(std::span<const CheatRule> cheats) override;
     std::vector<std::uint8_t> save_state() const override;
     bool load_state(std::span<const std::uint8_t>, std::string& error) override;
     std::span<const std::uint8_t> battery_ram() const override;
@@ -139,6 +140,7 @@ private:
     std::uint64_t cycles_{};
     std::uint64_t rom_identity_{};
     std::optional<std::array<std::uint8_t, fds_bios_size>> fds_bios_;
+    std::vector<CheatRule> cheats_;
     CycleHook cycle_hook_;
 };
 

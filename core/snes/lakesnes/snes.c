@@ -42,6 +42,8 @@ Snes* snes_init(void) {
   snes->input1 = input_init(snes);
   snes->input2 = input_init(snes);
   snes->palTiming = false;
+  snes->cheatHook = NULL;
+  snes->cheatUser = NULL;
   return snes;
 }
 
@@ -584,6 +586,7 @@ uint8_t snes_cpuRead(void* mem, uint32_t adr) {
   dma_handleDma(snes->dma, cycles + 4);
   snes_runCycles(snes, cycles);
   uint8_t rv = snes_read(snes, adr);
+  if (snes->cheatHook != NULL) rv = snes->cheatHook(snes->cheatUser, adr & 0xffffffu, rv);
   snes_runCycles(snes, 4);
   snes_mathEdge(snes);
   return rv;

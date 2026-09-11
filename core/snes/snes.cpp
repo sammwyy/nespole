@@ -64,7 +64,16 @@ struct Snes::Hardware {
     ~Hardware() { snes_free(machine); }
 };
 
-Snes::Snes() : hw_(std::make_unique<Hardware>()), pixels_(256 * 224 * 4) {}
+Snes::Snes() : hw_(std::make_unique<Hardware>()), pixels_(256 * 224 * 4) {
+    hw_->machine->cheatUser = this;
+    hw_->machine->cheatHook = [](void* user, std::uint32_t adr, std::uint8_t val) -> std::uint8_t {
+        const auto* self = static_cast<const Snes*>(user);
+        for (const auto& rule : self->cheats_) {
+            if (rule.address == adr && (!rule.compare || *rule.compare == val)) return rule.value;
+        }
+        return val;
+    };
+}
 Snes::~Snes() = default;
 
 bool Snes::load_rom(std::span<const std::uint8_t> bytes, std::string& error) {
@@ -103,16 +112,35 @@ void Snes::restart(bool hard) {
     video();
 }
 
+void Snes::set_cheats(std::span<const CheatRule> cheats) {
+    cheats_.clear();
+    for (const auto& rule : cheats) {
+        if (rule.enabled) cheats_.push_back(rule);
+    }
+}
+
 void Snes::run_frame(const InstructionHook& hook) {
     samples_.clear();
     auto* s = hw_->machine;
     if (!s->cart->rom) return;
+    const auto apply_ram_cheats = [&] {
+        for (const auto& rule : cheats_) {
+            if (rule.kind == CheatKind::RamOverride) {
+                if (rule.address >= 0x7e0000 && rule.address < 0x800000)
+                    s->ram[rule.address - 0x7e0000] = rule.value;
+                else if (((rule.address >> 16) & 0x7f) < 0x40 && (rule.address & 0xffff) < 0x2000)
+                    s->ram[rule.address & 0x1fff] = rule.value;
+            }
+        }
+    };
+    apply_ram_cheats();
     const auto cursor = s->apu->dsp->sampleOffset;
     const auto frame = s->frames;
     do {
         if (hook && !hook(debug_state())) { audio(cursor); return; }
         snes_runCpuCycle(s);
     } while (!s->inVblank || (s->frames == frame && frames_ != 0));
+    apply_ram_cheats();
     ++frames_;
     video();
     audio(cursor);

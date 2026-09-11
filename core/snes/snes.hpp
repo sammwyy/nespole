@@ -35,6 +35,7 @@ public:
     std::array<AudioChannel, 8> audio_channels() const override;
     void set_audio_mute(std::uint8_t) override;
     void set_video_layers(bool background, bool sprites) override;
+    void set_cheats(std::span<const CheatRule>) override;
     std::vector<std::uint8_t> save_state() const override;
     bool load_state(std::span<const std::uint8_t>, std::string&) override;
     std::span<const std::uint8_t> battery_ram() const override;
@@ -47,6 +48,7 @@ private:
     void audio(std::uint16_t cursor);
     std::vector<std::uint8_t> pixels_;
     std::vector<float> samples_;
+    std::vector<CheatRule> cheats_;
     std::uint64_t identity_{}, frames_{};
     int width_{256}, height_{224};
     std::uint8_t mute_{};

@@ -20,6 +20,67 @@ std::filesystem::path utf8_to_path(std::string_view s) {
 }
 }
 
+CheatStore::CheatStore(const std::filesystem::path& config_root, std::string_view rom_id)
+    : file_(config_root / "cheats" / (std::string(rom_id) + ".json")) {}
+
+std::vector<CheatItem> CheatStore::load() const {
+    std::ifstream in(file_, std::ios::binary);
+    if (!in) return {};
+    const auto doc = Json::parse(in, nullptr, false);
+    if (!doc.is_object()) return {};
+    const auto it = doc.find("cheats");
+    if (it == doc.end() || !it->is_array()) return {};
+
+    std::vector<CheatItem> out;
+    for (const auto& entry : *it) {
+        if (!entry.is_object()) continue;
+        CheatItem item;
+        item.name = entry.value("name", std::string{});
+        item.code = entry.value("code", std::string{});
+        item.enabled = entry.value("enabled", true);
+        if (!item.code.empty()) out.push_back(std::move(item));
+    }
+    return out;
+}
+
+bool CheatStore::save(const std::vector<CheatItem>& items, std::string& error) const {
+    std::error_code ec;
+    std::filesystem::create_directories(file_.parent_path(), ec);
+    if (ec) {
+        error = "Could not create cheats directory: " + ec.message();
+        return false;
+    }
+
+    Json arr = Json::array();
+    for (const auto& item : items) {
+        arr.push_back({
+            {"name", item.name},
+            {"code", item.code},
+            {"enabled", item.enabled},
+        });
+    }
+    Json doc{{"version", 1}, {"cheats", std::move(arr)}};
+    const auto dumped = doc.dump(2) + "\n";
+    if (!write_battery_file(file_, {reinterpret_cast<const std::uint8_t*>(dumped.data()), dumped.size()})) {
+        error = "Could not write cheats file: " + path_to_utf8(file_);
+        return false;
+    }
+    error.clear();
+    return true;
+}
+
+std::vector<CheatRule> CheatStore::compile_active(const std::vector<CheatItem>& items, bool is_snes) {
+    std::vector<CheatRule> rules;
+    for (const auto& item : items) {
+        if (!item.enabled) continue;
+        std::string err;
+        if (auto decoded = decode_cheat_code(item.code, is_snes, err)) {
+            rules.insert(rules.end(), decoded->rules.begin(), decoded->rules.end());
+        }
+    }
+    return rules;
+}
+
 RomRegistry::RomRegistry(std::filesystem::path config_root)
     : file_(std::move(config_root) / "rom_registry.json") {
     load();

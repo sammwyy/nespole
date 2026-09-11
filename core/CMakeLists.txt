@@ -1,6 +1,7 @@
 add_subdirectory(snes)
 
 add_library(nespole_core STATIC
+    common/cheat.cpp
     common/patch.cpp
     nes/apu.cpp
     nes/cartridge.cpp

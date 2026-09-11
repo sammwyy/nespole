@@ -1,5 +1,7 @@
 #pragma once
 
+#include "common/cheat.hpp"
+
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -94,6 +96,7 @@ public:
     virtual std::array<AudioChannel, 8> audio_channels() const = 0;
     virtual void set_audio_mute(std::uint8_t mask) = 0;
     virtual void set_video_layers(bool background, bool sprites) = 0;
+    virtual void set_cheats(std::span<const CheatRule>) {}
     virtual std::vector<std::uint8_t> save_state() const = 0;
     virtual bool load_state(std::span<const std::uint8_t>, std::string& error) = 0;
     virtual std::span<const std::uint8_t> battery_ram() const { return {}; }

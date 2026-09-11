@@ -168,14 +168,33 @@ void Nes::step_cpu() {
     else cpu_.step(*this);
 }
 
+void Nes::set_cheats(std::span<const CheatRule> cheats) {
+    cheats_.clear();
+    for (const auto& rule : cheats) {
+        if (rule.enabled) cheats_.push_back(rule);
+    }
+}
+
 void Nes::run_frame(const InstructionHook& before_instruction) {
     apu_.samples.clear();
     if (!cart_.loaded()) return;
+    const auto apply_ram_cheats = [&] {
+        for (const auto& rule : cheats_) {
+            if (rule.kind == CheatKind::RamOverride) {
+                if (rule.address < 0x2000 && !cart_.overrides_cpu_ram(static_cast<std::uint16_t>(rule.address)))
+                    ram_[rule.address & 0x7ff] = rule.value;
+                else if (rule.address >= 0x6000 && rule.address < 0x8000)
+                    cart_.write_ram(static_cast<std::uint16_t>(rule.address), rule.value);
+            }
+        }
+    };
+    apply_ram_cheats();
     const auto frame = ppu_.frames;
     while (ppu_.frames == frame) {
         if (before_instruction && !before_instruction(debug_state())) break;
         step_cpu();
     }
+    apply_ram_cheats();
 }
 
 void Nes::step(Step unit) {
@@ -275,7 +294,15 @@ std::uint8_t Nes::peek(std::uint32_t a) const {
     if (vs_.active()) {
         if (const auto value = vs_.peek_protection(a)) return *value;
     }
-    return cart_.peek_cpu(a).resolve(cart_.cpu_open_bus(data_bus_));
+    auto value = cart_.peek_cpu(a).resolve(cart_.cpu_open_bus(data_bus_));
+    if (!cheats_.empty()) {
+        for (const auto& rule : cheats_) {
+            if (rule.address == a && (!rule.compare || *rule.compare == value)) {
+                return rule.value;
+            }
+        }
+    }
+    return value;
 }
 
 void Nes::tick_ppu(bool sample_nmi) {
@@ -345,6 +372,14 @@ std::uint8_t Nes::bus_read(std::uint16_t a, BusSource source, std::uint16_t halt
     finish_cycle(a);
     if (!extended_ppu && a >= 0x2000 && a < 0x4000 && (a & 7) == 2)
         internal_bus_ = data_bus_ = value = ppu_.finish_status_read(value);
+    if (!cheats_.empty() && source == BusSource::Cpu) {
+        for (const auto& rule : cheats_) {
+            if (rule.address == a && (!rule.compare || *rule.compare == value)) {
+                value = rule.value;
+                break;
+            }
+        }
+    }
     return value;
 }
 

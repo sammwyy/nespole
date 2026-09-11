@@ -1,5 +1,7 @@
 #pragma once
 
+#include "common/cheat.hpp"
+
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -8,6 +10,12 @@
 #include <vector>
 
 namespace nespole::desktop {
+
+struct CheatItem {
+    std::string name;
+    std::string code;
+    bool enabled{true};
+};
 
 struct RomMetadataEntry {
     std::string rom_id;
@@ -18,6 +26,19 @@ struct RomMetadataEntry {
     std::uint64_t play_count{};
     std::uint64_t last_played_epoch{};
     std::string notes;
+};
+
+class CheatStore {
+public:
+    CheatStore(const std::filesystem::path& config_root, std::string_view rom_id);
+
+    const std::filesystem::path& path() const { return file_; }
+    std::vector<CheatItem> load() const;
+    bool save(const std::vector<CheatItem>& items, std::string& error) const;
+    static std::vector<CheatRule> compile_active(const std::vector<CheatItem>& items, bool is_snes);
+
+private:
+    std::filesystem::path file_;
 };
 
 class RomRegistry {
