@@ -3,6 +3,7 @@ include("${PROJECT_SOURCE_DIR}/cmake/DesktopDependencies.cmake")
 add_library(nespole_desktop_data STATIC
     files/mods.cpp
     files/patch_file.cpp
+    files/tas_file.cpp
     files/rom_registry.cpp
     services/desktop_settings.cpp
     cli/png.cpp
@@ -14,6 +15,7 @@ target_include_directories(nespole_desktop_data PUBLIC
 target_link_libraries(nespole_desktop_data PUBLIC
     nespole_core
     nespole_mappers
+    miniz
     nlohmann_json::nlohmann_json)
 target_compile_features(nespole_desktop_data PUBLIC cxx_std_20)
 if(NESPOLE_BUILD_DESKTOP)
