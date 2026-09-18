@@ -6,6 +6,7 @@ add_library(nespole_desktop_data STATIC
     files/tas_file.cpp
     files/rom_registry.cpp
     services/desktop_settings.cpp
+    tools/extractor.cpp
     cli/png.cpp
     cli/commands.cpp
 )
@@ -73,15 +74,45 @@ if(BUILD_TESTING)
     string(REPLACE "." "[.]" version_pattern "${PROJECT_VERSION}")
     set_tests_properties(nespole-version PROPERTIES PASS_REGULAR_EXPRESSION "Nespole ${version_pattern}")
 
+    add_test(NAME nespole-help COMMAND nespole --help)
+    set_tests_properties(nespole-help PROPERTIES PASS_REGULAR_EXPRESSION "nespole accuracycoin")
+
     if(NESPOLE_BUILD_DESKTOP)
+        add_test(NAME desktop-help-after-option COMMAND nespole --null-audio --help)
+        set_tests_properties(desktop-help-after-option PROPERTIES PASS_REGULAR_EXPRESSION "nespole accuracycoin")
+
         add_executable(nespole-update-tests "${PROJECT_SOURCE_DIR}/tests/updates.cpp")
         target_link_libraries(nespole-update-tests PRIVATE nespole_updates)
         nespole_warnings(nespole-update-tests)
         add_test(NAME release-version-comparison COMMAND nespole-update-tests)
     endif()
 
+    add_test(NAME unicode-paths
+        COMMAND "${CMAKE_COMMAND}"
+            "-DCLI=$<TARGET_FILE:nespole>"
+            "-DFIXTURE=$<TARGET_FILE:nespole-snes-tests>"
+            -P "${PROJECT_SOURCE_DIR}/tests/unicode-paths.cmake")
+
     add_executable(nespole-patch-tests "${PROJECT_SOURCE_DIR}/tests/patch.cpp")
     target_link_libraries(nespole-patch-tests PRIVATE nespole_desktop_data)
     nespole_warnings(nespole-patch-tests)
     add_test(NAME patch COMMAND nespole-patch-tests)
+
+    add_executable(nespole-tas-tests "${PROJECT_SOURCE_DIR}/tests/tas.cpp")
+    target_link_libraries(nespole-tas-tests PRIVATE nespole_desktop_data miniz)
+    nespole_warnings(nespole-tas-tests)
+    add_test(NAME tas-playback COMMAND nespole-tas-tests "${PROJECT_BINARY_DIR}/tas-fixtures")
+    set_tests_properties(tas-playback PROPERTIES FIXTURES_SETUP tas-files)
+
+    add_test(NAME tas-cli COMMAND "${CMAKE_COMMAND}"
+        "-DCLI=$<TARGET_FILE:nespole>"
+        "-DFIXTURES=${PROJECT_BINARY_DIR}/tas-fixtures"
+        -P "${PROJECT_SOURCE_DIR}/tests/tas-cli.cmake")
+    set_tests_properties(tas-cli PROPERTIES FIXTURES_REQUIRED tas-files)
+
+    add_test(NAME fds-cli COMMAND "${CMAKE_COMMAND}"
+        "-DCLI=$<TARGET_FILE:nespole>"
+        "-DFIXTURES=${PROJECT_BINARY_DIR}/fds-fixtures"
+        -P "${PROJECT_SOURCE_DIR}/tests/fds-cli.cmake")
+    set_tests_properties(fds-cli PROPERTIES FIXTURES_REQUIRED fds-files)
 endif()

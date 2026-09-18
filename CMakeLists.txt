@@ -48,6 +48,7 @@ if(BUILD_TESTING)
     nespole_add_core_test(nespole-bandai-tests tests/bandai.cpp nes-bandai "${CMAKE_CURRENT_BINARY_DIR}/bandai-fixtures")
     nespole_add_core_test(nespole-snes-tests tests/snes.cpp snes-core)
     nespole_add_core_test(nespole-fds-tests tests/fds.cpp nes-fds "${CMAKE_CURRENT_BINARY_DIR}/fds-fixtures")
+    set_tests_properties(nes-fds PROPERTIES FIXTURES_SETUP fds-files)
 endif()
 
 if(NESPOLE_CORE_ONLY)
