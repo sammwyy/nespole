@@ -19,6 +19,8 @@ std::span<const MapperRegistration> daou_registrations();
 std::span<const MapperRegistration> drip_game_registrations();
 std::span<const MapperRegistration> educational_registrations();
 std::span<const MapperRegistration> fds_port_registrations();
+std::span<const MapperRegistration> front_fareast_registrations();
+std::span<const MapperRegistration> game_doctor_registrations();
 std::span<const MapperRegistration> gtrom_registrations();
 std::span<const MapperRegistration> gxrom_registrations();
 std::span<const MapperRegistration> homebrew_multicart_registrations();
@@ -27,18 +29,22 @@ std::span<const MapperRegistration> irem_registrations();
 std::span<const MapperRegistration> jaleco_registrations();
 std::span<const MapperRegistration> jy_asic_registrations();
 std::span<const MapperRegistration> kaiser_fds_registrations();
+std::span<const MapperRegistration> kasheng_mmc3_registrations();
 std::span<const MapperRegistration> magic_floor_registrations();
 std::span<const MapperRegistration> mmc1_registrations();
 std::span<const MapperRegistration> mmc2_mmc4_registrations();
 std::span<const MapperRegistration> mmc3_registrations();
 std::span<const MapperRegistration> mmc3_board_registrations();
 std::span<const MapperRegistration> mmc5_registrations();
+std::span<const MapperRegistration> mrcm_mmc3_registrations();
 std::span<const MapperRegistration> multiport_fds_registrations();
 std::span<const MapperRegistration> namco108_registrations();
 std::span<const MapperRegistration> namco163_registrations();
 std::span<const MapperRegistration> namco175_340_registrations();
 std::span<const MapperRegistration> nrom_registrations();
 std::span<const MapperRegistration> ntdec_registrations();
+std::span<const MapperRegistration> pirate_mmc3_registrations();
+std::span<const MapperRegistration> pirate_mmc3_outer_registrations();
 std::span<const MapperRegistration> rambo1_registrations();
 std::span<const MapperRegistration> sachen_74ls374n_registrations();
 std::span<const MapperRegistration> sachen_8259_registrations();
@@ -68,7 +74,7 @@ std::span<const MapperRegistration> whirlwind_manu_registrations();
 std::span<const MapperRegistration> mapper_registry() {
     static const auto entries = [] {
         std::vector<MapperRegistration> result;
-        for (auto family : {action53_registrations, ave_registrations, axrom_registrations, bandai_registrations, bandai_discrete_registrations, camerica_registrations, cne_registrations, cnrom_registrations, coolgirl_registrations, cprom_registrations, daou_registrations, drip_game_registrations, educational_registrations, fds_port_registrations, gtrom_registrations, gxrom_registrations, homebrew_multicart_registrations, impact_soft_registrations, irem_registrations, jaleco_registrations, jy_asic_registrations, kaiser_fds_registrations, magic_floor_registrations, mmc1_registrations, mmc2_mmc4_registrations, mmc3_registrations, mmc3_board_registrations, mmc5_registrations, multiport_fds_registrations, namco108_registrations, namco163_registrations, namco175_340_registrations, nrom_registrations, ntdec_registrations, rambo1_registrations, sachen_74ls374n_registrations, sachen_8259_registrations, sachen_expansion_registrations, sachen_high_latch_registrations, sachen_later_registrations, sealie_registrations, subor_registrations, sunsoft_registrations, sunsoft_fme7_registrations, taito_registrations, taito_x1_registrations, txc_registrations, unrom512_registrations, uxrom_registrations, vrc1_registrations, vrc2_vrc4_registrations, vrc3_registrations, vrc6_registrations, vrc7_registrations, vs_unisystem_registrations, waixing_latch_registrations, waixing_mmc3_registrations, waixing_nanjing_registrations, whirlwind_manu_registrations}) {
+        for (auto family : {action53_registrations, ave_registrations, axrom_registrations, bandai_registrations, bandai_discrete_registrations, camerica_registrations, cne_registrations, cnrom_registrations, coolgirl_registrations, cprom_registrations, daou_registrations, drip_game_registrations, educational_registrations, fds_port_registrations, front_fareast_registrations, game_doctor_registrations, gtrom_registrations, gxrom_registrations, homebrew_multicart_registrations, impact_soft_registrations, irem_registrations, jaleco_registrations, jy_asic_registrations, kaiser_fds_registrations, kasheng_mmc3_registrations, magic_floor_registrations, mmc1_registrations, mmc2_mmc4_registrations, mmc3_registrations, mmc3_board_registrations, mmc5_registrations, mrcm_mmc3_registrations, multiport_fds_registrations, namco108_registrations, namco163_registrations, namco175_340_registrations, nrom_registrations, ntdec_registrations, pirate_mmc3_registrations, pirate_mmc3_outer_registrations, rambo1_registrations, sachen_74ls374n_registrations, sachen_8259_registrations, sachen_expansion_registrations, sachen_high_latch_registrations, sachen_later_registrations, sealie_registrations, subor_registrations, sunsoft_registrations, sunsoft_fme7_registrations, taito_registrations, taito_x1_registrations, txc_registrations, unrom512_registrations, uxrom_registrations, vrc1_registrations, vrc2_vrc4_registrations, vrc3_registrations, vrc6_registrations, vrc7_registrations, vs_unisystem_registrations, waixing_latch_registrations, waixing_mmc3_registrations, waixing_nanjing_registrations, whirlwind_manu_registrations}) {
             const auto regs = family();
             result.insert(result.end(), regs.begin(), regs.end());
         }
