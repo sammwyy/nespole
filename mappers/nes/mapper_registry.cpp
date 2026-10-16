@@ -16,6 +16,7 @@ std::span<const MapperRegistration> bmc_411120_registrations();
 std::span<const MapperRegistration> bmc_9999999_registrations();
 std::span<const MapperRegistration> bmc_outer_latch_registrations();
 std::span<const MapperRegistration> bmc_ws_registrations();
+std::span<const MapperRegistration> bootleg_latch_registrations();
 std::span<const MapperRegistration> camerica_registrations();
 std::span<const MapperRegistration> city_fighter_registrations();
 std::span<const MapperRegistration> cne_registrations();
@@ -31,6 +32,7 @@ std::span<const MapperRegistration> farid_unrom_registrations();
 std::span<const MapperRegistration> fds_port_registrations();
 std::span<const MapperRegistration> front_fareast_registrations();
 std::span<const MapperRegistration> game_doctor_registrations();
+std::span<const MapperRegistration> golden_multicart_registrations();
 std::span<const MapperRegistration> gtrom_registrations();
 std::span<const MapperRegistration> gxrom_registrations();
 std::span<const MapperRegistration> homebrew_multicart_registrations();
@@ -42,8 +44,12 @@ std::span<const MapperRegistration> jy_asic_registrations();
 std::span<const MapperRegistration> jy_mmc3_vrc4_registrations();
 std::span<const MapperRegistration> jy_outer_latch_registrations();
 std::span<const MapperRegistration> jy_vrc2_mmc1_registrations();
+std::span<const MapperRegistration> k3017_multicart_registrations();
 std::span<const MapperRegistration> kaiser_fds_registrations();
 std::span<const MapperRegistration> kasheng_mmc3_registrations();
+std::span<const MapperRegistration> kn35a_multicart_registrations();
+std::span<const MapperRegistration> late_outer_latch_registrations();
+std::span<const MapperRegistration> littlecom_multicart_registrations();
 std::span<const MapperRegistration> magic_floor_registrations();
 std::span<const MapperRegistration> mmc1_registrations();
 std::span<const MapperRegistration> mmc2_mmc4_registrations();
@@ -107,7 +113,7 @@ std::span<const MapperRegistration> zemina_registrations();
 std::span<const MapperRegistration> mapper_registry() {
     static const auto entries = [] {
         std::vector<MapperRegistration> result;
-        for (auto family : {action53_registrations, active_enterprises_registrations, address_latch_multicart_registrations, ave_registrations, axrom_registrations, bandai_registrations, bandai_discrete_registrations, bmc_411120_registrations, bmc_9999999_registrations, bmc_outer_latch_registrations, bmc_ws_registrations, camerica_registrations, city_fighter_registrations, cne_registrations, cnrom_registrations, cony_registrations, coolgirl_registrations, cprom_registrations, daou_registrations, discrete_multicart_registrations, drip_game_registrations, educational_registrations, farid_unrom_registrations, fds_port_registrations, front_fareast_registrations, game_doctor_registrations, gtrom_registrations, gxrom_registrations, homebrew_multicart_registrations, impact_soft_registrations, irem_registrations, jaleco_registrations, jy043_registrations, jy_asic_registrations, jy_mmc3_vrc4_registrations, jy_outer_latch_registrations, jy_vrc2_mmc1_registrations, kaiser_fds_registrations, kasheng_mmc3_registrations, magic_floor_registrations, mmc1_registrations, mmc2_mmc4_registrations, mmc3_registrations, mmc3_board_registrations, mmc3_bs110_registrations, mmc3_coolx_registrations, mmc3_k3006_registrations, mmc3_k3033_registrations, mmc3_k3102_registrations, mmc3_xplosion_registrations, mmc5_registrations, mrcm_mmc3_registrations, multiport_fds_registrations, namco108_registrations, namco163_registrations, namco175_340_registrations, nrom_registrations, ntdec_registrations, outer_latch_multicart_registrations, own_latch_registrations, pirate_mmc3_registrations, pirate_mmc3_outer_registrations, pirate_timer_registrations, racermate_registrations, rambo1_registrations, rcm_registrations, rcm_multicart_registrations, realtec_registrations, reset_multicart_registrations, sachen_74ls374n_registrations, sachen_8259_registrations, sachen_expansion_registrations, sachen_high_latch_registrations, sachen_later_registrations, sealie_registrations, subor_registrations, sugar_softec_registrations, sunsoft_registrations, sunsoft_fme7_registrations, super_fighter_registrations, supervision_multicart_registrations, taito_registrations, taito_x1_registrations, txc_registrations, unrom512_registrations, uxrom_registrations, vrc1_registrations, vrc2_vrc4_registrations, vrc3_registrations, vrc6_registrations, vrc7_registrations, vrc_regional_registrations, vs_unisystem_registrations, waixing_latch_registrations, waixing_mmc3_registrations, waixing_nanjing_registrations, whirlwind_manu_registrations, zemina_registrations}) {
+        for (auto family : {action53_registrations, active_enterprises_registrations, address_latch_multicart_registrations, ave_registrations, axrom_registrations, bandai_registrations, bandai_discrete_registrations, bmc_411120_registrations, bmc_9999999_registrations, bmc_outer_latch_registrations, bmc_ws_registrations, bootleg_latch_registrations, camerica_registrations, city_fighter_registrations, cne_registrations, cnrom_registrations, cony_registrations, coolgirl_registrations, cprom_registrations, daou_registrations, discrete_multicart_registrations, drip_game_registrations, educational_registrations, farid_unrom_registrations, fds_port_registrations, front_fareast_registrations, game_doctor_registrations, golden_multicart_registrations, gtrom_registrations, gxrom_registrations, homebrew_multicart_registrations, impact_soft_registrations, irem_registrations, jaleco_registrations, jy043_registrations, jy_asic_registrations, jy_mmc3_vrc4_registrations, jy_outer_latch_registrations, jy_vrc2_mmc1_registrations, k3017_multicart_registrations, kaiser_fds_registrations, kasheng_mmc3_registrations, kn35a_multicart_registrations, late_outer_latch_registrations, littlecom_multicart_registrations, magic_floor_registrations, mmc1_registrations, mmc2_mmc4_registrations, mmc3_registrations, mmc3_board_registrations, mmc3_bs110_registrations, mmc3_coolx_registrations, mmc3_k3006_registrations, mmc3_k3033_registrations, mmc3_k3102_registrations, mmc3_xplosion_registrations, mmc5_registrations, mrcm_mmc3_registrations, multiport_fds_registrations, namco108_registrations, namco163_registrations, namco175_340_registrations, nrom_registrations, ntdec_registrations, outer_latch_multicart_registrations, own_latch_registrations, pirate_mmc3_registrations, pirate_mmc3_outer_registrations, pirate_timer_registrations, racermate_registrations, rambo1_registrations, rcm_registrations, rcm_multicart_registrations, realtec_registrations, reset_multicart_registrations, sachen_74ls374n_registrations, sachen_8259_registrations, sachen_expansion_registrations, sachen_high_latch_registrations, sachen_later_registrations, sealie_registrations, subor_registrations, sugar_softec_registrations, sunsoft_registrations, sunsoft_fme7_registrations, super_fighter_registrations, supervision_multicart_registrations, taito_registrations, taito_x1_registrations, txc_registrations, unrom512_registrations, uxrom_registrations, vrc1_registrations, vrc2_vrc4_registrations, vrc3_registrations, vrc6_registrations, vrc7_registrations, vrc_regional_registrations, vs_unisystem_registrations, waixing_latch_registrations, waixing_mmc3_registrations, waixing_nanjing_registrations, whirlwind_manu_registrations, zemina_registrations}) {
             const auto regs = family();
             result.insert(result.end(), regs.begin(), regs.end());
         }
