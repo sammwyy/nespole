@@ -19,6 +19,7 @@ add_library(nespole_core STATIC
     nes/fds_board.cpp
     nes/fds_disk.cpp
     nes/nes.cpp
+    nes/onebus.cpp
     nes/ppu.cpp
     nes/rom_header.cpp
     nes/state.cpp
