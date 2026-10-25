@@ -1,0 +1,18 @@
+if(NOT ROOT)
+    set(ROOT "$ENV{NESPOLE_MAPPER_FIXTURE_DIR}")
+endif()
+if(NOT ROOT OR NOT EXISTS "${ROOT}/${FILE}")
+    message("MAPPER FIXTURE NOT PROVIDED: ${FILE}")
+    return()
+endif()
+
+set(rom "${ROOT}/${FILE}")
+file(SHA256 "${rom}" actual)
+if(NOT actual STREQUAL SHA256)
+    message(FATAL_ERROR "SHA-256 mismatch for ${rom}: expected ${SHA256}, got ${actual}")
+endif()
+
+execute_process(COMMAND "${RUNNER}" blargg "${rom}" "${FRAMES}" RESULT_VARIABLE code)
+if(NOT code STREQUAL "0")
+    message(FATAL_ERROR "Mapper fixture ${FILE} failed (exit ${code})")
+endif()
