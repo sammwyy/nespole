@@ -49,12 +49,14 @@ private:
     void drive_bus(std::uint8_t value, unsigned bits);
     void eval_sprite();
     void fetch_sprite(Cartridge& cart);
+    void shade_pixel(unsigned x, std::uint8_t entry, std::uint8_t mask);
     void draw_pixel();
 
     struct Sprite { std::uint8_t x{}, attr{}, lo{}, hi{}, index{0xff}; };
 
     std::array<std::uint8_t, 2048> ciram_{};
     std::array<std::uint8_t, 32> palette_{};
+    std::array<std::uint8_t, 2> dac_pipe_{};
     std::array<std::uint8_t, 256> oam_{};
     std::array<std::uint8_t, 32> secondary_{};
     std::array<std::uint8_t, 8> secondary_index_{};

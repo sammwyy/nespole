@@ -1214,6 +1214,48 @@ void test_vblank_suppression_and_odd_skip() {
     skip.tick(cart); // 340 -> 0:1 (skips 0:0)
     require(skip.scanline == 0 && skip.dot == 1, "Odd-frame skip jumps from 261:340 to 0:1 when BG enables on 340");
 }
+
+void test_midscanline_mask_and_dac_pipeline() {
+    using namespace nespole::nes;
+    Cartridge cart;
+    std::string error;
+    auto rom = cartridge();
+    rom[5] = 0; // 8 KiB CHR-RAM so we can write solid tile 0.
+    require(cart.load(rom, error), "Load mid-scanline PPUMASK test cartridge");
+
+    Ppu ppu;
+    ppu.dots = 88974;
+    ppu.scanline = 241;
+    const auto set_addr = [&](unsigned addr) {
+        ppu.write(cart, 6, addr >> 8);
+        ppu.write(cart, 6, addr & 0xff);
+        for (int i = 0; i < 3; ++i) ppu.tick(cart);
+    };
+    set_addr(0x0000);
+    ppu.write(cart, 7, 0xff); // Tile 0 row 0 low plane all 1s.
+    set_addr(0x3f00);
+    ppu.write(cart, 7, 0x0f); // Backdrop black ($0F).
+    ppu.write(cart, 7, 0x21); // BG color 1 blue ($21 -> greyscale $20 = white 0xffffff).
+    set_addr(0x0000);
+
+    // Pre-fill BG shift registers on pre-render line with rendering enabled.
+    ppu.write(cart, 1, 0x0a);
+    ppu.scanline = 261;
+    ppu.dot = 254;
+    while (ppu.scanline == 261 || ppu.dot == 0) ppu.tick(cart);
+
+    // Render dots 1..4 (x = 0..3) on scanline 0 with blue ($21), then toggle D3 off and greyscale on.
+    for (int i = 0; i < 4; ++i) ppu.tick(cart); // Now at dot = 5, x = 0..3 drawn.
+    ppu.write(cart, 1, 0x03); // Disable BG mux immediately, enable greyscale for the 2 in-flight DAC pixels (x=2,3).
+    ppu.tick(cart); // Dot 5 draws x = 4 with BG mux already disabled (backdrop $0F & $30 = $00 grey 0x626262).
+
+    const auto px = [&](unsigned x) {
+        return (unsigned(ppu.pixels[x * 4]) << 16) | (unsigned(ppu.pixels[x * 4 + 1]) << 8) | ppu.pixels[x * 4 + 2];
+    };
+    require(px(0) == 0x53aeff && px(1) == 0x53aeff, "Earlier pixels keep pre-write non-greyscale color");
+    require(px(2) == 0xffffff && px(3) == 0xffffff, "2-dot DAC pipeline applies new greyscale bit to dot-3 and dot-2");
+    require(px(4) == 0x626262, "Clearing $2001 D3 masks background output immediately on the next pixel");
+}
 }
 
 int main() {
@@ -1353,4 +1395,5 @@ int main() {
     test_ppudata_indexed_store();
     test_dmc_reload();
     test_vblank_suppression_and_odd_skip();
+    test_midscanline_mask_and_dac_pipeline();
 }

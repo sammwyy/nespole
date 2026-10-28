@@ -32,7 +32,7 @@ std::uint32_t Ppu::rgb(std::uint8_t index) const {
     return (profile_.palette ? *profile_.palette : colors)[index & 63];
 }
 void Ppu::reset() {
-    ctrl_ = mask_ = buffer_ = 0;
+    ctrl_ = mask_ = pending_mask_ = buffer_ = 0;
     latch_ = false;
     t_ = 0;
     fine_x_ = 0;
@@ -118,7 +118,7 @@ std::uint8_t Ppu::peek(unsigned reg) const {
     if (reg == 7) {
         const auto address = rendering() && render_line() ? vram_address_ : v_;
         if ((address & 0x3f00) == 0x3f00)
-            return (bus_ & 0xc0) | (palette_[palette_index(address)] & ((mask_ & 1) ? 0x30 : 0x3f));
+            return (bus_ & 0xc0) | (palette_[palette_index(address)] & ((pending_mask_ & 1) ? 0x30 : 0x3f));
         return buffer_;
     }
     return bus_;
@@ -156,6 +156,11 @@ void Ppu::write(Cartridge& cart, unsigned reg, std::uint8_t value) {
     switch (reg) {
     case 0: ctrl_ = value; t_ = (t_ & ~0x0c00) | ((value & 3) << 10); break;
     case 1:
+        if (scanline < 240 && ((value ^ pending_mask_) & 0xe1)) {
+            for (int px : {dot - 3, dot - 2}) {
+                if (px >= 0 && px < width) shade_pixel(unsigned(px), dac_pipe_[px & 1], value);
+            }
+        }
         pending_mask_ = value;
         mask_update_ = dots + 3;
         break;
@@ -312,16 +317,27 @@ void Ppu::fetch_sprite(Cartridge& cart) {
     if (phase == 7) advance_secondary();
 }
 
+void Ppu::shade_pixel(unsigned x, std::uint8_t entry, std::uint8_t mask) {
+    const auto color = rgb(entry & ((mask & 1) ? 0x30 : 0x3f));
+    const auto pixel = (scanline * width + x) * 4;
+    const auto emphasis = mask >> 5;
+    for (unsigned c = 0; c < 3; ++c) {
+        const auto level = (color >> (16 - c * 8)) & 255;
+        pixels[pixel + c] = profile_.palette ? ((emphasis & (1u << c)) ? 255 : level)
+                                             : ((emphasis & ~(1u << c)) ? (level * 3 / 4) : level);
+    }
+}
+
 void Ppu::draw_pixel() {
     const unsigned x = dot - 1;
     unsigned index = 0, bg = 0;
-    if (rendering()) {
-        if ((mask_ & 8) && (x >= 8 || (mask_ & 2))) {
+    if (pending_mask_ & 0x18) {
+        if ((pending_mask_ & 8) && (x >= 8 || (pending_mask_ & 2))) {
             const auto bit = 0x8000u >> fine_x_;
             bg = ((bg_lo_ & bit) != 0) | (((bg_hi_ & bit) != 0) << 1);
             if (bg && show_background) index = bg | (((at_lo_ & bit) != 0) << 2) | (((at_hi_ & bit) != 0) << 3);
         }
-        if ((mask_ & 16) && (x >= 8 || (mask_ & 4))) {
+        if ((pending_mask_ & 16) && (x >= 8 || (pending_mask_ & 4))) {
             for (const auto& sprite : sprites_) {
                 if (sprite.index == 0xff || (sprite.x && !skipped_dot_)) continue;
                 const auto pixel = ((sprite.lo & 128) != 0) | (((sprite.hi & 128) != 0) << 1);
@@ -333,15 +349,10 @@ void Ppu::draw_pixel() {
                 break;
             }
         }
-    } else if ((v_ & 0x3f00) == 0x3f00) index = v_;
-    const auto color = rgb(palette_[palette_index(index)] & ((mask_ & 1) ? 0x30 : 0x3f));
-    const auto pixel = (scanline * width + x) * 4;
-    const auto emphasis = mask_ >> 5;
-    for (unsigned c = 0; c < 3; ++c) {
-        const auto level = (color >> (16 - c * 8)) & 255;
-        pixels[pixel + c] = profile_.palette ? ((emphasis & (1u << c)) ? 255 : level)
-                                          : ((emphasis & ~(1u << c)) ? (level * 3 / 4) : level);
-    }
+    } else if (!rendering() && (v_ & 0x3f00) == 0x3f00) index = v_;
+    const auto entry = palette_[palette_index(index)];
+    dac_pipe_[x & 1] = entry;
+    shade_pixel(x, entry, pending_mask_);
 }
 
 void Ppu::tick(Cartridge& cart) {
