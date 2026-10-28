@@ -354,8 +354,8 @@ void Cpu::step(Nes& bus) {
     case LDA: a = val; nz(a); break;
     case LDX: x = val; nz(x); break;
     case LDY: y = val; nz(y); break;
-    case LAX: a = x = val; nz(a); break;
-    case LXA: a = x = (a | 0xee) & val; nz(a); break;
+    case LAX:
+    case LXA: a = x = val; nz(a); break;
     case LAS: a = x = sp = val & sp; nz(a); break;
     case ORA: a |= val; nz(a); break;
     case AND: a &= val; nz(a); break;
