@@ -1177,6 +1177,43 @@ void test_dmc_reload() {
         require(apu.dma() == loop, "A CPU write cancels an implicit DMC halt, but not a normal reload");
     }
 }
+
+void test_vblank_suppression_and_odd_skip() {
+    using namespace nespole::nes;
+    Cartridge cart;
+    std::string error;
+    require(cart.load(cartridge(), error), "Load VBlank/odd-skip test cartridge");
+
+    Ppu ppu;
+    ppu.dots = 88974;
+    ppu.scanline = 241;
+    ppu.dot = 0;
+    require((ppu.read(2) & 0x80) == 0, "Reading $2002 at 241:0 sees VBlank clear");
+    ppu.tick(cart);
+    ppu.tick(cart);
+    require((ppu.read(2) & 0x80) != 0, "Reading $2002 at 241:0 must not suppress VBlank at 241:1");
+
+    ppu.scanline = 241;
+    ppu.dot = 1;
+    require((ppu.read(2) & 0x80) == 0, "Reading $2002 right before 241:1 tick sees VBlank clear");
+    ppu.tick(cart);
+    require((ppu.read(2) & 0x80) == 0, "Reading $2002 at 241:1 suppresses VBlank flag setting");
+
+    Ppu skip;
+    skip.dots = 88974;
+    skip.scanline = 261;
+    skip.dot = 340;
+    skip.tick(cart); // End of even pre-render line -> odd_ becomes true.
+    skip.scanline = 261;
+    skip.dot = 337;
+    skip.write(cart, 1, 0x08); // mask_ updates on dot 340 (dots + 3).
+    skip.tick(cart); // 337 -> 338
+    skip.tick(cart); // 338 -> 339
+    skip.tick(cart); // 339 -> 340
+    require(skip.scanline == 261 && skip.dot == 340, "Odd-frame skip does not jump from 261:339");
+    skip.tick(cart); // 340 -> 0:1 (skips 0:0)
+    require(skip.scanline == 0 && skip.dot == 1, "Odd-frame skip jumps from 261:340 to 0:1 when BG enables on 340");
+}
 }
 
 int main() {
@@ -1315,4 +1352,5 @@ int main() {
     test_ppu_fetch();
     test_ppudata_indexed_store();
     test_dmc_reload();
+    test_vblank_suppression_and_odd_skip();
 }

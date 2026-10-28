@@ -128,7 +128,7 @@ std::uint8_t Ppu::read(unsigned reg) {
     auto value = peek(reg);
     switch (reg) {
     case 2:
-        if (scanline == 241 && dot <= 1) suppress_vblank_ = true;
+        if (scanline == 241 && dot == 1) suppress_vblank_ = true;
         status_ &= ~128;
         latch_ = false;
         break;
@@ -427,21 +427,21 @@ void Ppu::tick(Cartridge& cart) {
         if (scanline == 261 && dot >= 280 && dot <= 304) v_ = (v_ & ~0x7be0) | (t_ & 0x7be0);
         if (dot >= 257 && dot <= 320) fetch_sprite(cart);
         if (dot >= 321) oam_bus_ = secondary_[secondary_addr_];
-        if (dot >= 337 || (dot == 0 && skipped_dot_)) {
+        if (dot >= 337) {
             const auto value = fetch_vram(cart, 0x2000 | (v_ & 0xfff), dot & 1, PpuFetch::DummyNametable);
             if (dot == 338) tile_ = value;
         } else if (dot == 0 && (scanline < 240 || (read_pipeline_ & 1))) {
             // The visible scanline's idle dot drives the background pattern address without a read strobe.
             fetch_vram(cart, ((ctrl_ & 16) << 8) | (tile_ << 4) | (v_ >> 12), true, PpuFetch::BackgroundPattern);
         }
-        if (dot == 64 || dot == 256 || dot == 340 || (scanline == 261 && dot == 339 && shorten_frame)) {
+        if (dot == 64 || dot == 256 || dot == 340) {
             secondary_addr_ = 0;
             secondary_full_ = false;
         }
     }
     if (!fetch && (read_pipeline_ & 4)) fetch_vram(cart, v_, true, PpuFetch::CpuData);
     if (read_pipeline_ & 1) {
-        if (!fetch || (dot & 1) || (dot == 0 && !skipped_dot_)) {
+        if (!fetch || (dot & 1) || dot == 0) {
             vram_data_ = read_video_bus(cart, vram_bus_address(), PpuFetch::CpuData);
             if (fetch) address_latch_ = vram_data_;
         }
@@ -457,10 +457,16 @@ void Ppu::tick(Cartridge& cart) {
 
     if (dot == 339 && render_line() && !rendering())
         for (auto& sprite : sprites_) sprite.x = 0;
-    if (dot == 340 || (scanline == 261 && dot == 339 && shorten_frame)) {
-        dot = 0;
-        if (scanline == 261) { scanline = 0; skipped_dot_ = shorten_frame; odd_ = !odd_; }
-        else ++scanline;
+    if (dot == 340) {
+        if (scanline == 261) {
+            scanline = 0;
+            dot = shorten_frame ? 1 : 0;
+            skipped_dot_ = shorten_frame;
+            odd_ = !odd_;
+        } else {
+            dot = 0;
+            ++scanline;
+        }
     } else ++dot;
 }
 
