@@ -41,14 +41,19 @@ void Apu::power() {
     mute = channel_mute;
 }
 void Apu::reset(bool preserve_frame_counter_control) {
-    auto old = std::move(samples);
-    const bool five_step = five_step_, inhibit = inhibit_;
-    power();
-    if (preserve_frame_counter_control) {
-        five_step_ = five_step;
-        inhibit_ = inhibit;
-    }
-    samples = std::move(old);
+    enables_ = 0;
+    pulse_[0].length = pulse_[1].length = noise_length_ = 0;
+    length_reload_.fill(0);
+    frame_irq_ = frame_irq_line_ = clear_frame_irq_ = false;
+    if (!preserve_frame_counter_control) inhibit_ = false;
+    pending_4017_ = (five_step_ ? 0x80 : 0) | (inhibit_ ? 0x40 : 0);
+    frame_reset_ = 2;
+    frame_clock_ = 0;
+    block_frame_tick_ = 0;
+    dmc_left_ = 0;
+    dmc_delay_ = dmc_disable_ = 0;
+    dmc_irq_ = dmc_request_ = dmc_implicit_ = dmc_arm_implicit_ = dmc_active_ = false;
+    dmc_silence_ = true;
     samples.clear();
 }
 void Apu::quarter() {
@@ -162,9 +167,8 @@ void Apu::write(unsigned address, std::uint8_t v, std::uint64_t cycle) {
         }
         break;
     case 0x4017:
-        five_step_ = v & 128;
-        immediate_clock_ = five_step_;
-        frame_reset_ = (cycle & 1) ? 3 : 4;
+        pending_4017_ = v;
+        frame_reset_ = (cycle & 1) ? 2 : 3;
         inhibit_ = v & 64;
         if (inhibit_) frame_irq_ = frame_irq_line_ = false;
         break;
@@ -173,17 +177,32 @@ void Apu::write(unsigned address, std::uint8_t v, std::uint64_t cycle) {
 
 void Apu::tick(std::uint64_t cycle) {
     if (clear_frame_irq_ && (cycle & 1)) { clear_frame_irq_ = false; frame_irq_ = frame_irq_line_ = false; }
-    if (frame_reset_ >= 0 && !frame_reset_--) frame_clock_ = 0;
     ++frame_clock_;
-    const bool half_clock = immediate_clock_ || frame_clock_ == 14913 ||
-                            frame_clock_ == (five_step_ ? 37281u : 29829u);
-    if (half_clock || frame_clock_ == 7457 || frame_clock_ == 22371) quarter();
+    const bool natural_half = frame_clock_ == 14913 || frame_clock_ == (five_step_ ? 37281u : 29829u);
+    const bool natural_quarter = natural_half || frame_clock_ == 7457 || frame_clock_ == 22371;
     if (!five_step_ && (frame_clock_ == 29828 || frame_clock_ == 29829)) frame_irq_ = true;
     if (!five_step_ && frame_clock_ >= 29829 && !inhibit_) frame_irq_line_ = true;
     if (!five_step_ && frame_clock_ == 29830) frame_irq_ = !inhibit_;
     if (frame_clock_ == (five_step_ ? 37282u : 29830u)) frame_clock_ = 0;
+
+    bool do_quarter = false, do_half = false;
+    if (natural_quarter && !block_frame_tick_) {
+        do_quarter = true;
+        do_half = natural_half;
+        block_frame_tick_ = 2;
+    }
+    if (frame_reset_ >= 0 && !frame_reset_--) {
+        five_step_ = (pending_4017_ & 128) != 0;
+        frame_clock_ = 0;
+        if (five_step_ && !block_frame_tick_) {
+            do_quarter = do_half = true;
+            block_frame_tick_ = 2;
+        }
+    }
+    if (block_frame_tick_) --block_frame_tick_;
+    if (do_quarter) quarter();
     const std::array counters{&pulse_[0].length, &pulse_[1].length, &tri_length_, &noise_length_};
-    if (half_clock) {
+    if (do_half) {
         for (unsigned i = 0; i < counters.size(); ++i)
             if (*counters[i]) length_reload_[i] = 0;
         half();
@@ -191,7 +210,6 @@ void Apu::tick(std::uint64_t cycle) {
     for (unsigned i = 0; i < counters.size(); ++i)
         if (length_reload_[i]) *counters[i] = length_reload_[i];
     length_reload_.fill(0);
-    immediate_clock_ = false;
     pulse_[0].halt = pulse_[0].envelope.loop;
     pulse_[1].halt = pulse_[1].envelope.loop;
     tri_halt_ = tri_control_;

@@ -100,9 +100,9 @@ void StateArchive::payload(Nes& n, Layout layout) {
                pulse.sweep_negate, pulse.sweep_reload);
     }
     envelope(a.noise_env_);
-    fields(a.enables_, a.frame_clock_, a.length_reload_, a.frame_reset_, a.five_step_, a.inhibit_,
-           a.frame_irq_, a.frame_irq_line_, a.clear_frame_irq_, a.immediate_clock_, a.tri_period_,
-           a.tri_timer_, a.tri_phase_, a.tri_length_, a.tri_linear_, a.tri_reload_value_,
+    fields(a.enables_, a.frame_clock_, a.length_reload_, a.frame_reset_, a.pending_4017_, a.block_frame_tick_,
+           a.five_step_, a.inhibit_, a.frame_irq_, a.frame_irq_line_, a.clear_frame_irq_,
+           a.tri_period_, a.tri_timer_, a.tri_phase_, a.tri_length_, a.tri_linear_, a.tri_reload_value_,
            a.tri_control_, a.tri_reload_, a.tri_halt_, a.noise_halt_, a.noise_length_, a.noise_timer_,
            a.noise_period_, a.noise_lfsr_, a.noise_short_, a.dmc_lfsr_, a.dmc_rate_, a.dmc_level_,
            a.dmc_size_, a.dmc_left_, a.dmc_start_, a.dmc_address_, a.dmc_bits_, a.dmc_shift_,

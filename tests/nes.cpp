@@ -1256,6 +1256,43 @@ void test_midscanline_mask_and_dac_pipeline() {
     require(px(2) == 0xffffff && px(3) == 0xffffff, "2-dot DAC pipeline applies new greyscale bit to dot-3 and dot-2");
     require(px(4) == 0x626262, "Clearing $2001 D3 masks background output immediately on the next pixel");
 }
+
+void test_apu_reset_and_frame_counter_block() {
+    using nespole::nes::Apu;
+    Apu apu;
+    apu.write(0x4015, 0x05, 0);
+    apu.write(0x4000, 0x00, 1);
+    apu.write(0x4003, 0x18, 2); // Pulse 1 length = 2
+    apu.write(0x4008, 0xff, 3); // Triangle halt = 1
+    apu.write(0x400b, 0x18, 4); // Triangle length = 2
+    apu.write(0x4017, 0x80, 5); // 5-step mode
+    for (unsigned c = 6; c <= 10; ++c) apu.tick(c);
+    require((apu.status(0) & 0x05) == 0x05, "Pulse 1 and triangle load length counters before reset");
+
+    apu.reset(false);
+    for (unsigned c = 0; c < 4; ++c) apu.tick(c);
+    require((apu.status(0) & 0x01) == 0 && (apu.status(0) & 0x04) == 0x04,
+            "Soft reset clears pulse length counter while leaving triangle length and halt intact");
+
+    // Verify 5-step mode survived reset (no 4-step frame IRQ at 29829).
+    for (unsigned c = 4; c <= 30000; ++c) apu.tick(c);
+    require((apu.status(0) & 0x40) == 0, "Soft reset preserves 5-step $4017 mode");
+
+    // Verify $4017 bit-7 write right after a natural half-frame does not double-clock length.
+    Apu jitter;
+    jitter.write(0x4017, 0x00, 0);
+    for (unsigned c = 0; c < 4; ++c) jitter.tick(c);
+    jitter.write(0x4015, 0x01, 4);
+    jitter.write(0x4003, 0x18, 5); // Pulse 1 length = 2
+    jitter.tick(5);
+    for (unsigned c = 6; c <= 14914; ++c) {
+        if (c == 14912) jitter.write(0x4017, 0x80, c); // Expires on 14915, 1 cycle after natural 14914 half-frame.
+        jitter.tick(c);
+    }
+    jitter.tick(14915);
+    jitter.tick(14916);
+    require((jitter.status(0) & 0x01) != 0, "Adjacent natural and $4017 half-frame clocks do not double-decrement length");
+}
 }
 
 int main() {
@@ -1396,4 +1433,5 @@ int main() {
     test_dmc_reload();
     test_vblank_suppression_and_odd_skip();
     test_midscanline_mask_and_dac_pipeline();
+    test_apu_reset_and_frame_counter_block();
 }

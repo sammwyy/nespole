@@ -64,7 +64,8 @@ private:
     unsigned enables_{}, frame_clock_{};
     std::array<unsigned, 4> length_reload_{};
     int frame_reset_{-1};
-    bool five_step_{}, inhibit_{}, frame_irq_{}, frame_irq_line_{}, clear_frame_irq_{}, immediate_clock_{};
+    std::uint8_t pending_4017_{}, block_frame_tick_{};
+    bool five_step_{}, inhibit_{}, frame_irq_{}, frame_irq_line_{}, clear_frame_irq_{};
     unsigned tri_period_{}, tri_timer_{}, tri_phase_{}, tri_length_{}, tri_linear_{}, tri_reload_value_{};
     bool tri_control_{}, tri_reload_{}, tri_halt_{}, noise_halt_{};
     unsigned noise_length_{}, noise_timer_{}, noise_period_{}, noise_lfsr_{1};

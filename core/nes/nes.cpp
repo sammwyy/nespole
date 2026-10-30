@@ -426,6 +426,7 @@ void Nes::dma(std::uint16_t halted) {
         const bool get = !(cycles_ & 1);
         if (get && dmc_active && !dmc_halt) {
             apu_.dma_complete(bus_read(apu_.dma_address(), BusSource::Dmc, halted));
+            dmc_active = false;
             oam_put = false;
         } else {
             if (get && oam && !oam_halt && index < end) {
