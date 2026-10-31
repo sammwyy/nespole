@@ -441,11 +441,13 @@ int test_fds_hardware_timer_control_mirroring() {
     const auto ext = board.cpu_read(0x4033, {});
     result |= require(ext.mask == 0xff && ext.value == 0xd5, "$4033 returns battery-good bit 7 + $4026 low 7 bits");
 
-    // Mirroring ($4025 bit 3: 0 = Vertical, 1 = Horizontal)
+    // Mirroring ($4025 bit 3: 0 = Vertical, 1 = Horizontal; readable in $4030 bit 3)
     board.cpu_write(0x4025, 0x08, 0);
-    result |= require(board.mirror() == Mirror::Horizontal, "$4025 bit 3 = 1 selects Horizontal mirroring");
+    result |= require(board.mirror() == Mirror::Horizontal && (board.cpu_peek(0x4030, {}).value & 0x08) == 0x08,
+                      "$4025 bit 3 = 1 selects Horizontal mirroring and sets $4030.3");
     board.cpu_write(0x4025, 0x00, 0);
-    result |= require(board.mirror() == Mirror::Vertical, "$4025 bit 3 = 0 selects Vertical mirroring");
+    result |= require(board.mirror() == Mirror::Vertical && (board.cpu_peek(0x4030, {}).value & 0x08) == 0x00,
+                      "$4025 bit 3 = 0 selects Vertical mirroring and clears $4030.3");
 
     // Timer IRQ one-shot ($4020-$4022)
     board.cpu_write(0x4020, 4, 0);
@@ -459,7 +461,7 @@ int test_fds_hardware_timer_control_mirroring() {
     result |= require(board.irq(), "timer IRQ fires on counter == 0");
     // cpu_peek must NOT acknowledge IRQ
     const auto peek4030 = board.cpu_peek(0x4030, {});
-    result |= require((peek4030.value & 0x01) != 0 && peek4030.mask == 0xd3, "$4030 peek shows timer IRQ and open-bus mask");
+    result |= require((peek4030.value & 0x01) != 0 && peek4030.mask == 0xdb, "$4030 peek shows timer IRQ and open-bus mask");
     result |= require(board.irq(), "cpu_peek($4030) does not clear timer IRQ");
     // cpu_read($4030) acknowledges timer IRQ
     const auto read4030 = board.cpu_read(0x4030, {});
@@ -481,14 +483,35 @@ int test_fds_hardware_timer_control_mirroring() {
     board.cpu_write(0x4022, 0x00, 0);
     result |= require(!board.irq(), "disabling $4022 clears timer IRQ");
 
-    // $4023 bit 0 master disk I/O enable
+    // $4023 bit 0 = 0 resets mirroring to Vertical while keeping read-only $4030 readable
+    board.cpu_write(0x4025, 0x08, 0);
     board.cpu_write(0x4023, 0x02, 0); // disable disk I/O, keep sound enabled
-    result |= require(board.cpu_peek(0x4030, {}).mask == 0, "$4030 is open bus when $4023.0 == 0");
+    result |= require(board.mirror() == Mirror::Vertical && board.cpu_peek(0x4030, {}).mask == 0xdb &&
+                      (board.cpu_peek(0x4030, {}).value & 0x08) == 0,
+                      "clearing $4023.0 resets mirroring to Vertical and keeps $4030 readable");
     board.cpu_write(0x4020, 1, 0);
     board.cpu_write(0x4022, 0x02, 0);
     for (int i = 0; i < 10; ++i) board.clock_m2(static_cast<std::uint64_t>(i));
     result |= require(!board.irq(), "$4022 cannot start timer IRQ while $4023.0 == 0");
-    board.cpu_write(0x4023, 0x03, 0); // re-enable both
+
+    // RP2C33 DRAM refresh watchdog ($4023.7 & $4030.1)
+    board.cpu_write(0x4023, 0x83, 0); // enable disk I/O + sound + watchdog IRQ
+    CartridgeMemory dummy_mem;
+    for (int i = 0; i < 4095; ++i) {
+        board.clock_m2(static_cast<std::uint64_t>(i), dummy_mem, 0x6000); // pure DRAM execution starves refresh
+        result |= require(!board.irq(), "DRAM watchdog does not assert before 4096 starved cycles");
+    }
+    board.clock_m2(4095, dummy_mem, 0x6000);
+    result |= require(board.irq() && (board.cpu_peek(0x4030, {}).value & 0x02) != 0,
+                      "DRAM watchdog asserts IRQ and sets $4030.1 on underflow");
+    result |= require((board.cpu_read(0x4030, {}).value & 0x02) != 0 && !board.irq(),
+                      "reading $4030 acknowledges DRAM watchdog IRQ");
+    // Regular non-DRAM accesses keep refreshing and prevent watchdog underflow
+    for (int i = 0; i < 10000; ++i) {
+        board.clock_m2(static_cast<std::uint64_t>(i), dummy_mem, (i % 6 == 0) ? 0x0000 : 0x6000);
+    }
+    result |= require(!board.irq(), "periodic system RAM reads refresh DRAM rows and prevent watchdog IRQ");
+    board.cpu_write(0x4023, 0x03, 0); // re-enable disk + sound without watchdog IRQ
 
     return result;
 }

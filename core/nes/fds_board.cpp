@@ -41,6 +41,10 @@ void FdsBoard::power() {
     mirror_ = initial_mirror_;
     disk_io_enable_ = true;
     sound_io_enable_ = true;
+    watchdog_enable_ = false;
+    watchdog_irq_ = false;
+    refresh_counter_ = 0;
+    watchdog_timer_ = 4095;
     ext_out_ = 0;
 
     irq_reload_ = 0;
@@ -97,6 +101,7 @@ void FdsBoard::power() {
 void FdsBoard::reset() {
     irq_enable_ = false;
     timer_irq_ = false;
+    watchdog_irq_ = false;
     motor_on_ = false;
     transfer_reset_ = true;
     drive_ready_ = false;
@@ -143,7 +148,8 @@ void FdsBoard::update_crc(std::uint8_t byte) {
 std::uint8_t FdsBoard::disk_status_0() const {
     std::uint8_t status = 0;
     if (timer_irq_) status |= 0x01;
-    if (byte_transfer_flag_) status |= 0x02;
+    if (watchdog_irq_) status |= 0x02;
+    if (mirror_ == Mirror::Horizontal) status |= 0x08;
     if (crc_error_) status |= 0x10;
     if (end_of_head_) status |= 0x40;
     if (data_ready_) status |= 0x80;
@@ -176,14 +182,13 @@ CpuBusValue FdsBoard::cpu_peek(std::uint16_t address, CpuBusValue mapped) const 
     }
     switch (address) {
     case 0x4030:
-        return disk_io_enable_ ? CpuBusValue{disk_status_0(), 0xd3} : CpuBusValue{};
+        return CpuBusValue{disk_status_0(), 0xdb};
     case 0x4031:
-        return disk_io_enable_ ? CpuBusValue{read_data_, 0xff} : CpuBusValue{};
+        return CpuBusValue{read_data_, 0xff};
     case 0x4032:
-        return disk_io_enable_ ? CpuBusValue{drive_status(), 0x07} : CpuBusValue{};
+        return CpuBusValue{drive_status(), 0x07};
     case 0x4033:
-        return disk_io_enable_ ? CpuBusValue{static_cast<std::uint8_t>(0x80u | (ext_out_ & 0x7fu)), 0xff}
-                               : CpuBusValue{};
+        return CpuBusValue{static_cast<std::uint8_t>(0x80u | (ext_out_ & 0x7fu)), 0xff};
     case 0x4090:
         return sound_io_enable_ ? CpuBusValue{static_cast<std::uint8_t>(vol_gain_ & 0x3f), 0x3f} : CpuBusValue{};
     case 0x4092:
@@ -195,16 +200,15 @@ CpuBusValue FdsBoard::cpu_peek(std::uint16_t address, CpuBusValue mapped) const 
 
 CpuBusValue FdsBoard::cpu_read(std::uint16_t address, CpuBusValue mapped) {
     const auto result = cpu_peek(address, mapped);
-    if (disk_io_enable_) {
-        if (address == 0x4030) {
-            timer_irq_ = false;
-            disk_irq_ = false;
-            byte_transfer_flag_ = false;
-        } else if (address == 0x4031) {
-            disk_irq_ = false;
-            byte_transfer_flag_ = false;
-            data_ready_ = false;
-        }
+    if (address == 0x4030) {
+        timer_irq_ = false;
+        watchdog_irq_ = false;
+        disk_irq_ = false;
+        byte_transfer_flag_ = false;
+    } else if (address == 0x4031) {
+        disk_irq_ = false;
+        byte_transfer_flag_ = false;
+        data_ready_ = false;
     }
     return result;
 }
@@ -233,11 +237,18 @@ bool FdsBoard::cpu_write(std::uint16_t address, std::uint8_t value, std::uint64_
     case 0x4023:
         disk_io_enable_ = (value & 0x01) != 0;
         sound_io_enable_ = (value & 0x02) != 0;
+        watchdog_enable_ = (value & 0x80) != 0;
+        if (!watchdog_enable_) watchdog_irq_ = false;
         if (!disk_io_enable_) {
+            mirror_ = Mirror::Vertical;
             irq_enable_ = false;
             timer_irq_ = false;
+            watchdog_irq_ = false;
+            refresh_counter_ = 0;
+            watchdog_timer_ = 4095;
             motor_on_ = false;
             transfer_reset_ = true;
+            read_mode_ = true;
             drive_ready_ = false;
             disk_irq_enable_ = false;
             crc_control_ = false;
@@ -403,6 +414,31 @@ void FdsBoard::clock_timer() {
         if (!irq_repeat_) irq_enable_ = false;
     } else {
         --irq_counter_;
+    }
+}
+
+void FdsBoard::clock_watchdog(std::uint16_t address) {
+    if (!disk_io_enable_) {
+        refresh_counter_ = 0;
+        watchdog_timer_ = 4095;
+        return;
+    }
+    const bool in_dram = address >= 0x6000 && address < 0xe000;
+    bool reloaded = false;
+    if (!in_dram) {
+        refresh_counter_ = (refresh_counter_ + 1) & 0x7f;
+        if (refresh_counter_ == 0) {
+            watchdog_timer_ = 3245;
+            reloaded = true;
+        }
+    }
+    if (!reloaded) {
+        if (watchdog_timer_ == 0) {
+            watchdog_timer_ = 4095;
+            if (watchdog_enable_) watchdog_irq_ = true;
+        } else {
+            --watchdog_timer_;
+        }
     }
 }
 
@@ -688,8 +724,14 @@ void FdsBoard::clock_audio() {
     audio_filtered_ += kAudioLpfAlpha * (audio_raw_ - audio_filtered_);
 }
 
-void FdsBoard::clock_m2(std::uint64_t) {
+void FdsBoard::clock_m2(std::uint64_t cycle) {
+    CartridgeMemory dummy;
+    clock_m2(cycle, dummy, 0);
+}
+
+void FdsBoard::clock_m2(std::uint64_t, CartridgeMemory&, std::uint16_t address) {
     clock_timer();
+    clock_watchdog(address);
     clock_drive();
     clock_audio();
 }
@@ -707,6 +749,10 @@ void FdsBoard::sync_state(StateArchive& archive) {
 
     archive.field(disk_io_enable_);
     archive.field(sound_io_enable_);
+    archive.field(watchdog_enable_);
+    archive.field(watchdog_irq_);
+    archive.field(refresh_counter_);
+    archive.field(watchdog_timer_);
     archive.field(ext_out_);
 
     archive.field(irq_reload_);
@@ -781,7 +827,7 @@ void FdsBoard::sync_state(StateArchive& archive) {
         if (!std::isfinite(audio_raw_) || !std::isfinite(audio_filtered_) ||
             wave_pos_ >= wave_.size() || mod_pos_ >= 64 ||
             mod_write_pos_ >= mod_table_.size() || disk_pos_ > fds_side_size ||
-            crc_bytes_remaining_ > 2) {
+            crc_bytes_remaining_ > 2 || refresh_counter_ >= 128 || watchdog_timer_ > 4095) {
             archive.valid = false;
             return;
         }

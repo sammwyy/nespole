@@ -19,7 +19,7 @@ public:
     FdsDisk* fds_disk() override { return &disk_; }
     const FdsDisk* fds_disk() const override { return &disk_; }
     Mirror mirror() const override { return mirror_; }
-    bool irq() const override { return timer_irq_ || (disk_irq_ && disk_irq_enable_); }
+    bool irq() const override { return timer_irq_ || watchdog_irq_ || (disk_irq_ && disk_irq_enable_); }
     float audio() const override;
 
     MemoryMapping cpu_mapping(std::uint16_t address, const CartridgeMemory& memory,
@@ -31,15 +31,17 @@ public:
     CpuBusValue cpu_read(std::uint16_t address, CpuBusValue mapped) override;
     bool cpu_write(std::uint16_t address, std::uint8_t value, std::uint64_t cycle) override;
     void clock_m2(std::uint64_t cycle) override;
+    void clock_m2(std::uint64_t cycle, CartridgeMemory& memory, std::uint16_t address) override;
 
 protected:
-    std::uint16_t state_version() const override { return 2; }
+    std::uint16_t state_version() const override { return 3; }
     void sync_state(StateArchive& archive) override;
 
 private:
     void reset_drive_state();
     void update_crc(std::uint8_t byte);
     void clock_timer();
+    void clock_watchdog(std::uint16_t address);
     void clock_drive();
     void clock_audio();
     void step_drive_byte();
@@ -53,6 +55,10 @@ private:
     // Master I/O enable ($4023) & external connector ($4026/$4033)
     bool disk_io_enable_{true};
     bool sound_io_enable_{true};
+    bool watchdog_enable_{};
+    bool watchdog_irq_{};
+    std::uint8_t refresh_counter_{};
+    std::uint16_t watchdog_timer_{4095};
     std::uint8_t ext_out_{};
 
     // Timer IRQ ($4020-$4022)
