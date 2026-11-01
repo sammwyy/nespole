@@ -371,6 +371,7 @@ void Ppu::tick(Cartridge& cart) {
     if (dots == decay_[0]) bus_ &= 0xe0;
     if (dots == decay_[1]) bus_ &= 0xdf;
     if (dots == decay_[2]) bus_ &= 0x3f;
+    const auto prev_v = v_;
     if (dots == address_copy_) {
         v_ = t_;
         if (!rendering() || !render_line()) video_bus_event(cart, v_, PpuBusPhase::Address, PpuFetch::None);
@@ -464,6 +465,18 @@ void Ppu::tick(Cartridge& cart) {
         }
     }
     if (fetch && dot == 257) v_ = (v_ & ~0x041f) | (t_ & 0x041f);
+    if (fetch && dots == address_copy_) {
+        if (dot == 256) {
+            v_ = prev_v;
+            increment_x();
+            increment_y();
+            v_ &= t_;
+        } else if (dot > 0 && !(dot & 7) && (dot <= 248 || dot == 328 || dot == 336)) {
+            v_ = prev_v;
+            increment_x();
+            v_ = (t_ & ~0x041f) | (v_ & t_ & 0x041f);
+        }
+    }
     read_pipeline_ >>= 1;
 
     if (dot == 339 && render_line() && !rendering())

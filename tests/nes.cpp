@@ -1293,6 +1293,33 @@ void test_apu_reset_and_frame_counter_block() {
     jitter.tick(14916);
     require((jitter.status(0) & 0x01) != 0, "Adjacent natural and $4017 half-frame clocks do not double-decrement length");
 }
+
+void test_ppuaddr_scroll_collision() {
+    using namespace nespole::nes;
+    Cartridge cart;
+    std::string error;
+    require(cart.load(cartridge(), error), "Load PPUADDR scroll collision fixture");
+
+    Ppu ppu;
+    ppu.dots = 88974;
+    ppu.scanline = 241;
+    ppu.write(cart, 6, 0x00);
+    ppu.write(cart, 6, 0x05); // v_ = 0x0005 (coarse X = 5)
+    for (int i = 0; i < 3; ++i) ppu.tick(cart);
+
+    ppu.write(cart, 1, 0x08);
+    for (int i = 0; i < 3; ++i) ppu.tick(cart);
+    ppu.scanline = 0;
+    ppu.dot = 6;
+    ppu.write(cart, 6, 0x12);
+    ppu.write(cart, 6, 0x03); // address_copy_ = dots + 3 -> lands on dot 8 (coarse-X increment: 5 -> 6, 6 & 3 = 2)
+    for (int i = 0; i < 3; ++i) ppu.tick(cart);
+    ppu.write(cart, 1, 0x00);
+    for (int i = 0; i < 3; ++i) ppu.tick(cart);
+    ppu.write(cart, 7, 0x77); // Writes at corrupted v_ = 0x1202
+    require(cart.read_ppu({0x1202, PpuBusPhase::Read, PpuFetch::CpuData, 0, 0, 0}, {}, 0) == 0x77,
+            "Second $2006 write colliding with dot 8 coarse-X increment wired-ANDs coarse-X bits");
+}
 }
 
 int main() {
@@ -1434,4 +1461,5 @@ int main() {
     test_vblank_suppression_and_odd_skip();
     test_midscanline_mask_and_dac_pipeline();
     test_apu_reset_and_frame_counter_block();
+    test_ppuaddr_scroll_collision();
 }
