@@ -24,8 +24,11 @@ std::uint8_t reverse_bits(unsigned n) {
 
 void Ppu::power() {
     const auto profile = profile_;
+    const bool pal = pal_;
     *this = {};
     profile_ = profile;
+    pal_ = pal;
+    scanline = pre_render();
     for (std::size_t i = 3; i < pixels.size(); i += 4) pixels[i] = 255;
 }
 std::uint32_t Ppu::rgb(std::uint8_t index) const {
@@ -152,7 +155,7 @@ std::uint8_t Ppu::finish_status_read(std::uint8_t value) {
 void Ppu::write(Cartridge& cart, unsigned reg, std::uint8_t value) {
     drive_bus(value, 255);
     if (profile_.swap_control_mask && reg < 2) reg ^= 1;
-    if (dots < 88974 && (reg == 0 || reg == 1 || reg == 5 || reg == 6)) return;
+    if (!pal_ && dots < 88974 && (reg == 0 || reg == 1 || reg == 5 || reg == 6)) return;
     switch (reg) {
     case 0: ctrl_ = value; t_ = (t_ & ~0x0c00) | ((value & 3) << 10); break;
     case 1:
@@ -235,7 +238,7 @@ void Ppu::eval_sprite() {
         return;
     }
     const auto step_n = [&] { eval_n_ = (eval_n_ + 1) & 63; if (!eval_n_) eval_done_ = true; };
-    const int line = scanline == 261 ? -1 : scanline;
+    const int line = scanline == pre_render() ? -1 : scanline;
     const int row = line - oam_bus_;
     const bool in_range = row >= 0 && row < ((ctrl_ & 32) ? 16 : 8);
     if (eval_count_ < 8) {
@@ -320,7 +323,8 @@ void Ppu::fetch_sprite(Cartridge& cart) {
 void Ppu::shade_pixel(unsigned x, std::uint8_t entry, std::uint8_t mask) {
     const auto color = rgb(entry & ((mask & 1) ? 0x30 : 0x3f));
     const auto pixel = (scanline * width + x) * 4;
-    const auto emphasis = mask >> 5;
+    unsigned emphasis = mask >> 5;
+    if (pal_) emphasis = (emphasis & 4) | ((emphasis & 1) << 1) | ((emphasis & 2) >> 1);
     for (unsigned c = 0; c < 3; ++c) {
         const auto level = (color >> (16 - c * 8)) & 255;
         pixels[pixel + c] = profile_.palette ? ((emphasis & (1u << c)) ? 255 : level)
@@ -382,7 +386,7 @@ void Ppu::tick(Cartridge& cart) {
         suppress_vblank_ = false;
         ++frames;
     }
-    if (scanline == 261 && dot == 1) status_ &= ~0xe0;
+    if (scanline == pre_render() && dot == 1) status_ &= ~0xe0;
     if (dot == 256 && scanline < 242) cart.ppu_hsync(rendering() && scanline < 240);
 
     if (scanline < 240 && dot >= 1 && dot <= 256) {
@@ -394,7 +398,7 @@ void Ppu::tick(Cartridge& cart) {
         skipped_dot_ = false;
     }
     const bool fetch = rendering() && render_line();
-    const bool shorten_frame = !profile_.rgb_timing && odd_ && rendering();
+    const bool shorten_frame = !pal_ && !profile_.rgb_timing && odd_ && rendering();
     if (fetch) {
         if (scanline < 240 && dot >= 1 && dot <= 256) eval_sprite();
         if ((dot >= 1 && dot <= 256) || (dot >= 321 && dot <= 336)) {
@@ -436,7 +440,7 @@ void Ppu::tick(Cartridge& cart) {
             }
         }
         if (dot == 256) increment_y();
-        if (scanline == 261 && dot >= 280 && dot <= 304) v_ = (v_ & ~0x7be0) | (t_ & 0x7be0);
+        if (scanline == pre_render() && dot >= 280 && dot <= 304) v_ = (v_ & ~0x7be0) | (t_ & 0x7be0);
         if (dot >= 257 && dot <= 320) fetch_sprite(cart);
         if (dot >= 321) oam_bus_ = secondary_[secondary_addr_];
         if (dot >= 337) {
@@ -482,7 +486,7 @@ void Ppu::tick(Cartridge& cart) {
     if (dot == 339 && render_line() && !rendering())
         for (auto& sprite : sprites_) sprite.x = 0;
     if (dot == 340) {
-        if (scanline == 261) {
+        if (scanline == pre_render()) {
             scanline = 0;
             dot = shorten_frame ? 1 : 0;
             skipped_dot_ = shorten_frame;

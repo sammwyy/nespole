@@ -5,9 +5,12 @@
 namespace nespole::nes {
 namespace {
 constexpr std::array lengths{10,254,20,2,40,4,80,6,160,8,60,10,14,12,26,14,12,16,24,18,48,20,96,22,192,24,72,26,16,28,32,30};
-constexpr std::array noise_periods{4,8,16,32,64,96,128,160,202,254,380,508,762,1016,2034,4068};
-constexpr std::array dmc_periods{0x173,0x08a,0x143,0x0db,0x1ee,0x03f,0x07d,0x1d1,
-                                 0x009,0x0dc,0x0f1,0x0f9,0x08d,0x189,0x18e,0x156};
+constexpr std::array noise_periods_ntsc{4,8,16,32,64,96,128,160,202,254,380,508,762,1016,2034,4068};
+constexpr std::array noise_periods_pal{4,8,14,30,60,88,118,148,188,236,354,472,708,944,1890,3778};
+constexpr std::array dmc_periods_ntsc{0x173,0x08a,0x143,0x0db,0x1ee,0x03f,0x07d,0x1d1,
+                                      0x009,0x0dc,0x0f1,0x0f9,0x08d,0x189,0x18e,0x156};
+constexpr std::array dmc_periods_pal{0x1d7,0x1cc,0x136,0x185,0x10f,0x1bc,0x074,0x099,
+                                     0x0a4,0x18b,0x1e7,0x167,0x0a8,0x071,0x1b1,0x1d5};
 constexpr std::array duty_masks{0x02,0x06,0x1e,0xf9};
 constexpr float pulse_unit = 95.88f / (8128.0f / 15 + 100);
 }
@@ -37,8 +40,10 @@ unsigned Apu::Pulse::output(bool first) const {
 
 void Apu::power() {
     const auto channel_mute = mute;
+    const bool pal = pal_;
     *this = {};
     mute = channel_mute;
+    pal_ = pal;
 }
 void Apu::reset(bool preserve_frame_counter_control) {
     enables_ = 0;
@@ -146,7 +151,7 @@ void Apu::write(unsigned address, std::uint8_t v, std::uint64_t cycle) {
     case 0x4011: dmc_level_ = v & 127; break;
     case 0x4012: dmc_start_ = 0xc000 + v * 64; break;
     case 0x4013: dmc_size_ = v * 16 + 1; break;
-    case 0x4015:
+    case 0x4015: {
         enables_ = v & 31;
         if (!(v & 1)) pulse_[0].length = 0;
         if (!(v & 2)) pulse_[1].length = 0;
@@ -154,6 +159,7 @@ void Apu::write(unsigned address, std::uint8_t v, std::uint64_t cycle) {
         if (!(v & 8)) noise_length_ = 0;
         dmc_irq_ = false;
         frame_irq_line_ = false;
+        const auto& dmc_periods = pal_ ? dmc_periods_pal : dmc_periods_ntsc;
         dmc_disable_ = (cycle & 1) ? 3 : 4;
         if (!(v & 16) && ((!(cycle & 1) && dmc_lfsr_ == 1) ||
                          ((cycle & 1) && dmc_lfsr_ == unsigned(dmc_periods[dmc_rate_]))))
@@ -166,6 +172,7 @@ void Apu::write(unsigned address, std::uint8_t v, std::uint64_t cycle) {
             if (dmc_lfsr_ == ((cycle & 1) ? 8u : 17u)) dmc_arm_implicit_ = true;
         }
         break;
+    }
     case 0x4017:
         pending_4017_ = v;
         frame_reset_ = (cycle & 1) ? 2 : 3;
@@ -176,14 +183,21 @@ void Apu::write(unsigned address, std::uint8_t v, std::uint64_t cycle) {
 }
 
 void Apu::tick(std::uint64_t cycle) {
+    const auto& noise_periods = pal_ ? noise_periods_pal : noise_periods_ntsc;
+    const auto& dmc_periods = pal_ ? dmc_periods_pal : dmc_periods_ntsc;
+    const unsigned q1 = pal_ ? 8313u : 7457u;
+    const unsigned h1 = pal_ ? 16627u : 14913u;
+    const unsigned q3 = pal_ ? 24939u : 22371u;
+    const unsigned h2_4 = pal_ ? 33253u : 29829u;
+    const unsigned h2_5 = pal_ ? 41565u : 37281u;
     if (clear_frame_irq_ && (cycle & 1)) { clear_frame_irq_ = false; frame_irq_ = frame_irq_line_ = false; }
     ++frame_clock_;
-    const bool natural_half = frame_clock_ == 14913 || frame_clock_ == (five_step_ ? 37281u : 29829u);
-    const bool natural_quarter = natural_half || frame_clock_ == 7457 || frame_clock_ == 22371;
-    if (!five_step_ && (frame_clock_ == 29828 || frame_clock_ == 29829)) frame_irq_ = true;
-    if (!five_step_ && frame_clock_ >= 29829 && !inhibit_) frame_irq_line_ = true;
-    if (!five_step_ && frame_clock_ == 29830) frame_irq_ = !inhibit_;
-    if (frame_clock_ == (five_step_ ? 37282u : 29830u)) frame_clock_ = 0;
+    const bool natural_half = frame_clock_ == h1 || frame_clock_ == (five_step_ ? h2_5 : h2_4);
+    const bool natural_quarter = natural_half || frame_clock_ == q1 || frame_clock_ == q3;
+    if (!five_step_ && (frame_clock_ == h2_4 - 1 || frame_clock_ == h2_4)) frame_irq_ = true;
+    if (!five_step_ && frame_clock_ >= h2_4 && !inhibit_) frame_irq_line_ = true;
+    if (!five_step_ && frame_clock_ == h2_4 + 1) frame_irq_ = !inhibit_;
+    if (frame_clock_ == (five_step_ ? h2_5 + 1 : h2_4 + 1)) frame_clock_ = 0;
 
     bool do_quarter = false, do_half = false;
     if (natural_quarter && !block_frame_tick_) {

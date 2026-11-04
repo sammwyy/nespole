@@ -102,8 +102,8 @@ void Cpu::sample(Nes& bus) {
     sampled_ = nmi_sample_ || (bus.irq() && !(p & I));
 }
 
-std::uint8_t Cpu::read(Nes& bus, std::uint16_t address) {
-    const auto value = bus.read(address);
+std::uint8_t Cpu::read(Nes& bus, std::uint16_t address, bool allow_dma) {
+    const auto value = bus.read(address, allow_dma || bus.model() != ConsoleModel::NES_PAL);
     sample(bus);
     return value;
 }
@@ -129,7 +129,7 @@ void Cpu::reset(Nes& bus) {
 void Cpu::interrupt(Nes& bus, bool brk) {
     if (brk) next(bus);
     else {
-        read(bus, pc);
+        read(bus, pc, true);
         read(bus, pc);
     }
     push(bus, pc >> 8);
@@ -199,7 +199,7 @@ void Cpu::step(Nes& bus) {
     if (jammed) { read(bus, 0xffff); return; }
     if (pending_) { interrupt(bus, false); return; }
 
-    const auto opcode = next(bus);
+    const auto opcode = read(bus, pc++, true);
     const auto [op, mode] = instructions[bus.decode_opcode(opcode)];
     const auto absolute = [&]() {
         const auto lo = next(bus);

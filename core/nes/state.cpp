@@ -119,12 +119,17 @@ void StateArchive::payload(Nes& n, Layout layout) {
                 vs.protection_index_ <= (vs.hardware_ == 3 ? 1 : 31);
         }
     }
+    if (n.model_ == ConsoleModel::NES_PAL) {
+        field(n.pal_subcycle_);
+        valid &= n.pal_subcycle_ < 5;
+    }
 }
 
 bool StateArchive::bounds(const Nes& n) {
     const auto& p = n.ppu_;
     const auto& a = n.apu_;
-    return p.scanline >= 0 && p.scanline <= 261 && p.dot >= 0 && p.dot <= 340 &&
+    const int max_scanline = n.model_ == ConsoleModel::NES_PAL ? 311 : 261;
+    return p.scanline >= 0 && p.scanline <= max_scanline && p.dot >= 0 && p.dot <= 340 &&
         p.fine_x_ < 8 && p.secondary_addr_ < 32 && p.eval_n_ < 64 && p.eval_m_ < 4 &&
         p.eval_count_ <= 8 && p.eval_byte_ < 4 && p.corrupt_row_ >= -1 && p.corrupt_row_ < 32 &&
         a.pulse_[0].duty < 4 && a.pulse_[1].duty < 4 &&

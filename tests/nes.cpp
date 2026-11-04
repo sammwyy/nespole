@@ -1320,6 +1320,26 @@ void test_ppuaddr_scroll_collision() {
     require(cart.read_ppu({0x1202, PpuBusPhase::Read, PpuFetch::CpuData, 0, 0, 0}, {}, 0) == 0x77,
             "Second $2006 write colliding with dot 8 coarse-X increment wired-ANDs coarse-X bits");
 }
+
+void test_pal_timing_and_state() {
+    using namespace nespole;
+    using namespace nespole::nes;
+    Nes pal(ConsoleModel::NES_PAL);
+    std::string error;
+    require(pal.load_rom(cartridge(), error) && error.empty(), "PAL NES loads cartridge");
+    require(std::fabs(pal.frame_rate() - 50.006978) < 1e-5, "PAL NES reports ~50.007 Hz frame rate");
+    const auto c0 = pal.debug_state().cycles;
+    pal.run_frame();
+    const auto c1 = pal.debug_state().cycles;
+    pal.run_frame();
+    const auto c2 = pal.debug_state().cycles;
+    // 312 * 341 * 5 / 16 = 33247.5 CPU cycles per PAL frame (+/-1 instruction boundary).
+    const auto f2 = c2 - c1;
+    require(f2 >= 33246 && f2 <= 33249 && (c2 - c0 > 58000), "PAL frame runs 312 scanlines at 16:5 CPU:PPU ratio");
+    const auto saved = pal.save_state();
+    pal.run_frame();
+    require(pal.load_state(saved, error) && pal.debug_state().cycles == c2, "PAL save state round-trips cleanly");
+}
 }
 
 int main() {
@@ -1462,4 +1482,5 @@ int main() {
     test_midscanline_mask_and_dac_pipeline();
     test_apu_reset_and_frame_counter_block();
     test_ppuaddr_scroll_collision();
+    test_pal_timing_and_state();
 }

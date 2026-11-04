@@ -33,7 +33,8 @@ private:
     std::uint32_t rgb(std::uint8_t index) const;
     bool rendering() const { return (mask_ & 0x18) != 0; }
     bool show_background{true}, show_sprites{true};
-    bool render_line() const { return scanline < 240 || scanline == 261; }
+    int pre_render() const { return pal_ ? 311 : 261; }
+    bool render_line() const { return scanline < 240 || scanline == pre_render(); }
     unsigned palette_index(unsigned address) const;
     unsigned vram_bus_address() const { return (vram_address_ & 0x3f00) | address_latch_; }
     void video_bus_event(Cartridge& cart, unsigned addr, PpuBusPhase phase, PpuFetch fetch);
@@ -71,7 +72,7 @@ private:
     std::uint64_t address_copy_{}, hit_dot_{}, overflow_dot_{}, mask_update_{};
     int corrupt_row_{-1};
     bool latch_{}, odd_{}, skipped_dot_{}, suppress_vblank_{}, eval_done_{}, secondary_full_{}, overflow_found_{};
-    bool data_write_pending_{};
+    bool data_write_pending_{}, pal_{};
     VsPpuProfile profile_;
 };
 

@@ -30,10 +30,6 @@ bool Nes::swap_cartridge(std::span<const std::uint8_t> image, std::string& error
 
 bool Nes::swap_cartridge(std::span<const std::uint8_t> image, std::span<const std::uint8_t> original,
                          std::string& error) {
-    if (model_ == ConsoleModel::NES_PAL) {
-        error = "PAL timing is not supported yet";
-        return false;
-    }
     if (is_fds_image(image)) {
         if (!fds_bios_) {
             error = "FDS BIOS (disksys.rom, 8 KiB) is required to load Famicom Disk System images";
@@ -139,11 +135,14 @@ void Nes::power_console() {
     input_.fill(0);
     latched_input_.fill(0);
     shift_delay_.fill(0);
+    ppu_.pal_ = model_ == ConsoleModel::NES_PAL;
+    apu_.set_pal(model_ == ConsoleModel::NES_PAL);
     vs_.power();
     ppu_.power();
     apu_.power();
     cpu_.power();
     cycles_ = 0;
+    pal_subcycle_ = 0;
     dma_page_ = data_bus_ = internal_bus_ = 0;
     strobe_ = strobed_ = nmi_line_ = nmi_pending_ = dma_pending_ = false;
     if (cart_.board_ && cart_.board_->inhibit_frame_irq_on_power())
@@ -314,7 +313,15 @@ void Nes::tick_ppu(bool sample_nmi) {
 }
 
 void Nes::finish_cycle(std::uint16_t address, std::optional<CpuBusWrite> write) {
-    tick_ppu(true);
+    if (model_ == ConsoleModel::NES_PAL) {
+        pal_subcycle_ += write ? 7 : 9;
+        while (pal_subcycle_ >= 5) {
+            pal_subcycle_ -= 5;
+            tick_ppu(pal_subcycle_ < 5);
+        }
+    } else {
+        tick_ppu(true);
+    }
     for (unsigned port = 0; port < input_.size(); ++port) {
         if (strobe_) shift_delay_[port] = 0;
         else if (shift_delay_[port] && !--shift_delay_[port])
@@ -332,8 +339,16 @@ void Nes::finish_cycle(std::uint16_t address, std::optional<CpuBusWrite> write) 
 }
 
 std::uint8_t Nes::bus_read(std::uint16_t a, BusSource source, std::uint16_t halted) {
-    tick_ppu();
-    tick_ppu();
+    if (model_ == ConsoleModel::NES_PAL) {
+        pal_subcycle_ += 7;
+        while (pal_subcycle_ >= 5) {
+            pal_subcycle_ -= 5;
+            tick_ppu();
+        }
+    } else {
+        tick_ppu();
+        tick_ppu();
+    }
     const auto cpu_address = source == BusSource::Cpu ? a : halted;
     const auto reg = a & 31;
     const bool active = cpu_address >= 0x4000 && cpu_address < 0x4020;
@@ -384,8 +399,16 @@ std::uint8_t Nes::bus_read(std::uint16_t a, BusSource source, std::uint16_t halt
 }
 
 void Nes::bus_write(std::uint16_t a, std::uint8_t value) {
-    tick_ppu();
-    tick_ppu();
+    if (model_ == ConsoleModel::NES_PAL) {
+        pal_subcycle_ += 9;
+        while (pal_subcycle_ >= 5) {
+            pal_subcycle_ -= 5;
+            tick_ppu();
+        }
+    } else {
+        tick_ppu();
+        tick_ppu();
+    }
     internal_bus_ = data_bus_ = value;
     if (a < 0x2000) {
         if (!cart_.overrides_cpu_ram(a)) ram_[a & 0x7ff] = value;
@@ -445,8 +468,8 @@ void Nes::dma(std::uint16_t halted) {
     }
 }
 
-std::uint8_t Nes::read(std::uint16_t a) {
-    if (dma_pending_ || apu_.dma()) dma(a);
+std::uint8_t Nes::read(std::uint16_t a, bool allow_dma) {
+    if (allow_dma && (dma_pending_ || apu_.dma())) dma(a);
     return bus_read(a);
 }
 void Nes::write(std::uint16_t a, std::uint8_t value) { bus_write(a, value); }

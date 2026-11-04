@@ -82,6 +82,7 @@ struct DesktopLaunchRequest {
     std::optional<int> speed;
     std::optional<int> scale;
     std::optional<bool> famicom;
+    bool pal_model{};
     std::optional<bool> smooth_filter;
     std::optional<bool> integer_scale;
     std::optional<bool> crop_overscan;

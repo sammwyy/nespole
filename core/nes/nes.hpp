@@ -19,7 +19,11 @@ public:
     };
     using CycleHook = std::function<void(std::uint64_t cycle, bool mapper_irq, std::optional<CpuBusWrite>)>;
 
-    explicit Nes(ConsoleModel model = ConsoleModel::NES_NTSC) : model_(model) {}
+    explicit Nes(ConsoleModel model = ConsoleModel::NES_NTSC) : model_(model) {
+        ppu_.pal_ = model == ConsoleModel::NES_PAL;
+        apu_.set_pal(model == ConsoleModel::NES_PAL);
+    }
+    double frame_rate() const override { return model_ == ConsoleModel::NES_PAL ? 50.006978 : 60.098814; }
     void set_cycle_hook(CycleHook hook) { cycle_hook_ = std::move(hook); }
     bool mapper_irq() const { return cart_.irq(); }
     bool load_rom(std::span<const std::uint8_t> image, std::string& error) override;
@@ -105,7 +109,7 @@ private:
     bool swap_cartridge(std::span<const std::uint8_t> image, std::span<const std::uint8_t> original,
                         std::string& error);
     void power_console();
-    std::uint8_t read(std::uint16_t address);
+    std::uint8_t read(std::uint16_t address, bool allow_dma = true);
     std::uint8_t decode_opcode(std::uint8_t value) const {
         return cart_.board_ ? cart_.board_->decode_opcode(value) : value;
     }
@@ -134,8 +138,8 @@ private:
     std::array<std::uint8_t, 2048> ram_{};
     std::array<std::uint8_t, 2> input_{}, latched_input_{};
     std::array<unsigned, 2> shift_delay_{};
-    bool strobe_{}, strobed_{}, nmi_line_{}, nmi_pending_{};
-    bool dma_pending_{};
+    bool strobe_{}, strobed_{}, nmi_line_{}, nmi_pending_{}, dma_pending_{};
+    std::uint8_t pal_subcycle_{};
     std::uint8_t dma_page_{}, data_bus_{}, internal_bus_{};
     std::uint64_t cycles_{};
     std::uint64_t rom_identity_{};

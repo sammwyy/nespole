@@ -173,6 +173,7 @@ std::optional<Options> parse_headless_options(std::span<const fs::path> args) {
             if (!number(utf8(arg), o.frames) || !o.frames) return {};
         } else if (flag == "--model" && o.command == "run") {
             if (arg == "famicom") o.model = nespole::ConsoleModel::Famicom;
+            else if (arg == "pal") o.model = nespole::ConsoleModel::NES_PAL;
             else if (arg != "nes") return {};
             else o.model = nespole::ConsoleModel::NES_NTSC;
         } else return {};
@@ -542,7 +543,7 @@ void nespole::cli::usage(std::ostream& out) {
            "      --integer-scale | --no-integer-scale\n"
            "      --crop | --no-crop        Toggle 8-scanline overscan crop\n"
            "      --aspect | --no-aspect    Toggle 8:7 NTSC pixel aspect ratio\n"
-           "      --model <nes|famicom>     Select NES or Famicom hardware model\n"
+           "      --model <nes|famicom|pal> Select NES NTSC, Famicom, or PAL hardware model\n"
            "      --bios <disksys.rom>      Specify FDS BIOS path\n"
            "      --disk-side <1A|eject>    Select initial FDS disk side\n"
            "      --dip <N>                 Set cartridge/VS DIP switch value\n"
@@ -556,8 +557,8 @@ void nespole::cli::usage(std::ostream& out) {
            "      --settings <render|input|audio|emulation|directories|interface>\n\n"
 #endif
            "  Headless CLI subcommands:\n"
-           "  nespole run <rom> --frames N [--png out.png] [--input script] [--model nes|famicom] [--dip N] [--barcode digits] [--bios disksys.rom] [--disk-side 1A|eject] [--subcart option.prg] [--patch file ...] [--cheat CODE ...]\n"
-           "  nespole run <rom> --movie movie.fm2|movie.bk2 [--frames N] [--png out.png] [--model nes|famicom] [--dip N] [--bios disksys.rom] [--disk-side 1A|eject] [--patch file ...] [--cheat CODE ...]\n"
+           "  nespole run <rom> --frames N [--png out.png] [--input script] [--model nes|famicom|pal] [--dip N] [--barcode digits] [--bios disksys.rom] [--disk-side 1A|eject] [--subcart option.prg] [--patch file ...] [--cheat CODE ...]\n"
+           "  nespole run <rom> --movie movie.fm2|movie.bk2 [--frames N] [--png out.png] [--model nes|famicom|pal] [--dip N] [--bios disksys.rom] [--disk-side 1A|eject] [--patch file ...] [--cheat CODE ...]\n"
            "  nespole accuracycoin <rom> [--json out.json] [--png accuracycoin.png] [--patch file ...]\n"
            "  nespole inspect <rom>\n"
            "  nespole disasm <rom> [--start HEX] [--end HEX] [--pseudo-c]\n"
@@ -714,8 +715,9 @@ std::optional<nespole::desktop::DesktopLaunchRequest> nespole::cli::parse_deskto
             const auto* val = need_next("--model");
             if (!val) return std::nullopt;
             const auto v = lower_ascii(utf8(*val));
-            if (v == "nes" || v == "ntsc") req.famicom = false;
-            else if (v == "famicom" || v == "fc") req.famicom = true;
+            if (v == "nes" || v == "ntsc") { req.famicom = false; req.pal_model = false; }
+            else if (v == "famicom" || v == "fc") { req.famicom = true; req.pal_model = false; }
+            else if (v == "pal") { req.famicom = false; req.pal_model = true; }
             else { err << "Invalid --model: " << v << '\n'; return std::nullopt; }
         } else if (token == "--volume") {
             const auto* val = need_next("--volume");

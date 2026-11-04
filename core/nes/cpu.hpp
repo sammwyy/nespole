@@ -20,7 +20,7 @@ private:
     friend struct StateArchive;
     bool decimal_enabled_{};
     bool pending_{}, sampled_{}, nmi_sample_{};
-    std::uint8_t read(Nes& bus, std::uint16_t address);
+    std::uint8_t read(Nes& bus, std::uint16_t address, bool allow_dma = false);
     void write(Nes& bus, std::uint16_t address, std::uint8_t value);
     std::uint8_t next(Nes& bus);
     void push(Nes& bus, std::uint8_t value);
