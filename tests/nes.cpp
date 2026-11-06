@@ -1339,6 +1339,24 @@ void test_pal_timing_and_state() {
     const auto saved = pal.save_state();
     pal.run_frame();
     require(pal.load_state(saved, error) && pal.debug_state().cycles == c2, "PAL save state round-trips cleanly");
+
+    // Dendy hybrid model (312 scanlines, 15:5 = 3.0 dots/cycle, VBlank on scanline 291)
+    Nes dendy(ConsoleModel::Dendy);
+    require(dendy.load_rom(cartridge(), error), "Dendy NES loads cartridge");
+    dendy.run_frame();
+    require(dendy.debug_state().scanline == 291, "Dendy enters VBlank at scanline 291");
+    const auto dc1 = dendy.debug_state().cycles;
+    dendy.run_frame();
+    const auto dc2 = dendy.debug_state().cycles;
+    require(dc2 - dc1 == 312 * 341 / 3, "Dendy frame is 312 * 341 / 3 = 35464 CPU cycles");
+
+    // Auto-region detection from NES 2.0 RomTiming
+    auto nes2_pal = cartridge();
+    nes2_pal[7] = 0x08;
+    nes2_pal[12] = 0x01; // RomTiming::Pal
+    require(recommended_nes_model(nes2_pal) == ConsoleModel::NES_PAL, "NES 2.0 PAL header selects NES_PAL");
+    nes2_pal[12] = 0x03; // RomTiming::Dendy
+    require(recommended_nes_model(nes2_pal) == ConsoleModel::Dendy, "NES 2.0 Dendy header selects Dendy");
 }
 }
 

@@ -94,7 +94,10 @@ bool Movie::parse_fm2(std::string_view text, Movie& movie, std::string& error) {
         if (key == "romFilename") movie.game_name_ = fields;
         else if (key == "savestate" || key == "saveram")
             return fail(error, "FM2 movies that start from a savestate or save RAM are not supported");
-        else if (key == "palFlag" || key == "fourscore" || key == "FDS" || key == "microphone") {
+        else if (key == "palFlag") {
+            if (!number(fields, value) || value > 1) return fail(error, "Invalid FM2 palFlag");
+            movie.pal_ = value != 0;
+        } else if (key == "fourscore" || key == "FDS" || key == "microphone") {
             if (!number(fields, value) || value)
                 return fail(error, "Unsupported FM2 setting: " + std::string(key));
         } else if (key == "RAMInitOption") {
@@ -259,6 +262,10 @@ std::optional<Playback> Playback::start(System& system, Movie movie, std::span<c
                                         std::string& error, std::span<const std::uint8_t> original) {
     if (movie.frame_count() == 0 || movie.is_snes() != system.is_snes()) {
         error = "TAS movie does not match this console or has no frames";
+        return {};
+    }
+    if (!movie.is_snes() && movie.is_pal() != (system.console_model() == ConsoleModel::NES_PAL)) {
+        error = "FM2 palFlag does not match the NES console region";
         return {};
     }
     if (!system.load_patched_rom(rom, original, error)) return {};

@@ -245,8 +245,21 @@ void verify_rejections(const fs::path& dir) {
     const auto fm2 = dir / "bad.fm2";
     write(fm2, std::string(fm2_header) + "savestate base64:AAAA\n|0|........|........||\n");
     reject(fm2, "savestate");
-    write(fm2, std::string(fm2_header) + "palFlag 1\n|0|........|........||\n");
+    write(fm2, std::string(fm2_header) + "palFlag 2\n|0|........|........||\n");
     reject(fm2, "palFlag");
+
+    // Verify FM2 palFlag=1 works on PAL NES and rejects NTSC NES
+    const auto pal_fm2 = dir / "pal.fm2";
+    write(pal_fm2, std::string(fm2_header) + "palFlag 1\n|0|R......A|..S.....||\n");
+    auto pal_movie = tas::load_movie_file(pal_fm2, error);
+    require(pal_movie && pal_movie->is_pal(), "Parse FM2 palFlag 1");
+    nes::Nes ntsc_nes(ConsoleModel::NES_NTSC);
+    require(!tas::Playback::start(ntsc_nes, *pal_movie, cartridge(false), error) &&
+            error.find("palFlag") != std::string::npos, "Reject PAL FM2 on NTSC NES");
+    nes::Nes pal_nes(ConsoleModel::NES_PAL);
+    auto pal_player = tas::Playback::start(pal_nes, std::move(*pal_movie), cartridge(false), error);
+    require(pal_player && pal_player->run_frame() && pal_nes.peek(0x10) == (Right | A),
+            "Play PAL FM2 on PAL NES");
     write(fm2, std::string(fm2_header) + "RAMInitOption 1\n|0|........|........||\n");
     reject(fm2, "RAMInitOption");
     write(fm2, std::string(fm2_header) + "binary 1\n|0");

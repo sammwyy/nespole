@@ -5,6 +5,16 @@
 
 namespace nespole::nes {
 
+ConsoleModel recommended_nes_model(std::span<const std::uint8_t> image, ConsoleModel fallback) {
+    if (is_fds_image(image)) return ConsoleModel::Famicom;
+    const auto parsed = parse_rom_header(image);
+    if (const auto* header = std::get_if<RomHeader>(&parsed)) {
+        if (header->timing == RomTiming::Pal) return ConsoleModel::NES_PAL;
+        if (header->timing == RomTiming::Dendy) return ConsoleModel::Dendy;
+    }
+    return fallback;
+}
+
 bool Nes::set_fds_bios(std::span<const std::uint8_t> bios, std::string& error) {
     if (!validate_fds_bios(bios, error)) return false;
     std::array<std::uint8_t, fds_bios_size> copy{};
@@ -136,7 +146,8 @@ void Nes::power_console() {
     latched_input_.fill(0);
     shift_delay_.fill(0);
     ppu_.pal_ = model_ == ConsoleModel::NES_PAL;
-    apu_.set_pal(model_ == ConsoleModel::NES_PAL);
+    ppu_.dendy_ = model_ == ConsoleModel::Dendy;
+    apu_.set_region(model_ == ConsoleModel::NES_PAL, model_ == ConsoleModel::Dendy);
     vs_.power();
     ppu_.power();
     apu_.power();

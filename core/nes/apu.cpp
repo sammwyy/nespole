@@ -40,10 +40,11 @@ unsigned Apu::Pulse::output(bool first) const {
 
 void Apu::power() {
     const auto channel_mute = mute;
-    const bool pal = pal_;
+    const bool pal = pal_, dendy = dendy_;
     *this = {};
     mute = channel_mute;
     pal_ = pal;
+    dendy_ = dendy;
 }
 void Apu::reset(bool preserve_frame_counter_control) {
     enables_ = 0;

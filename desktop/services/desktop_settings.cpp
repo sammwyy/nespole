@@ -90,6 +90,12 @@ void DesktopSettings::load(const std::filesystem::path& file) {
     snes_channel_mute = static_cast<std::uint8_t>(doc.value("snes_channel_mute", int(snes_channel_mute)) & 0xff);
 
     famicom_mode = doc.value("famicom_mode", famicom_mode);
+    if (doc.contains("nes_console_model") && doc["nes_console_model"].is_number_integer()) {
+        nes_console_model = std::clamp(doc["nes_console_model"].get<int>(), 0, 4);
+        famicom_mode = nes_console_model == 2;
+    } else if (famicom_mode) {
+        nes_console_model = 2;
+    }
     speed_percent = std::clamp(doc.value("speed_percent", speed_percent), 25, 400);
     turbo_percent = std::clamp(doc.value("turbo_percent", turbo_percent), 150, 800);
     state_slot = std::clamp(doc.value("state_slot", state_slot), 1, 9);
@@ -155,6 +161,7 @@ bool DesktopSettings::save(const std::filesystem::path& file) const {
         {"nes_channel_mute", nes_channel_mute},
         {"snes_channel_mute", snes_channel_mute},
         {"famicom_mode", famicom_mode},
+        {"nes_console_model", nes_console_model},
         {"speed_percent", speed_percent},
         {"turbo_percent", turbo_percent},
         {"state_slot", state_slot},

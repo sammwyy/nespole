@@ -17,7 +17,7 @@ public:
     // Advances the 48 kHz resampler once per cycle after tick; when a sample is due,
     // mix() adds cartridge audio (APU pulse units) to the native channels and filters it.
     bool sample_due() {
-        const unsigned clock_hz = pal_ ? 1662607u : 1789773u;
+        const unsigned clock_hz = pal_ ? 1662607u : dendy_ ? 1773448u : 1789773u;
         sample_clock_ += 48000;
         if (sample_clock_ < clock_hz) return false;
         sample_clock_ -= clock_hz;
@@ -35,7 +35,7 @@ public:
     void dma_complete(std::uint8_t value);
     std::vector<float> samples;
     std::uint8_t mute{};
-    void set_pal(bool pal) { pal_ = pal; }
+    void set_region(bool pal, bool dendy = false) { pal_ = pal; dendy_ = dendy; }
     std::array<AudioChannel, 5> channels() const;
 
 private:
@@ -78,7 +78,7 @@ private:
     std::uint8_t dmc_shift_{}, dmc_buffer_{};
     unsigned dmc_delay_{}, dmc_disable_{};
     bool dmc_loop_{}, dmc_irq_enable_{}, dmc_irq_{}, dmc_silence_{true};
-    bool dmc_request_{}, dmc_implicit_{}, dmc_arm_implicit_{}, dmc_active_{}, pal_{};
+    bool dmc_request_{}, dmc_implicit_{}, dmc_arm_implicit_{}, dmc_active_{}, pal_{}, dendy_{};
     unsigned sample_clock_{};
     float last_mix_{}, high_pass_{};
 };

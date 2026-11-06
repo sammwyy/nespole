@@ -128,7 +128,7 @@ void StateArchive::payload(Nes& n, Layout layout) {
 bool StateArchive::bounds(const Nes& n) {
     const auto& p = n.ppu_;
     const auto& a = n.apu_;
-    const int max_scanline = n.model_ == ConsoleModel::NES_PAL ? 311 : 261;
+    const int max_scanline = (n.model_ == ConsoleModel::NES_PAL || n.model_ == ConsoleModel::Dendy) ? 311 : 261;
     return p.scanline >= 0 && p.scanline <= max_scanline && p.dot >= 0 && p.dot <= 340 &&
         p.fine_x_ < 8 && p.secondary_addr_ < 32 && p.eval_n_ < 64 && p.eval_m_ < 4 &&
         p.eval_count_ <= 8 && p.eval_byte_ < 4 && p.corrupt_row_ >= -1 && p.corrupt_row_ < 32 &&

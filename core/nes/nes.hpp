@@ -11,6 +11,9 @@
 
 namespace nespole::nes {
 
+ConsoleModel recommended_nes_model(std::span<const std::uint8_t> image,
+                                   ConsoleModel fallback = ConsoleModel::NES_NTSC);
+
 class Nes final : public System {
 public:
     struct CpuBusWrite {
@@ -21,9 +24,13 @@ public:
 
     explicit Nes(ConsoleModel model = ConsoleModel::NES_NTSC) : model_(model) {
         ppu_.pal_ = model == ConsoleModel::NES_PAL;
-        apu_.set_pal(model == ConsoleModel::NES_PAL);
+        ppu_.dendy_ = model == ConsoleModel::Dendy;
+        apu_.set_region(model == ConsoleModel::NES_PAL, model == ConsoleModel::Dendy);
     }
-    double frame_rate() const override { return model_ == ConsoleModel::NES_PAL ? 50.006978 : 60.098814; }
+    ConsoleModel console_model() const override { return model_; }
+    double frame_rate() const override {
+        return (model_ == ConsoleModel::NES_PAL || model_ == ConsoleModel::Dendy) ? 50.006978 : 60.098814;
+    }
     void set_cycle_hook(CycleHook hook) { cycle_hook_ = std::move(hook); }
     bool mapper_irq() const { return cart_.irq(); }
     bool load_rom(std::span<const std::uint8_t> image, std::string& error) override;

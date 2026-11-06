@@ -39,6 +39,7 @@ struct DesktopSettings {
 
     // Emulation
     bool famicom_mode{false};
+    int nes_console_model{0}; // 0=Auto, 1=NES NTSC, 2=Famicom, 3=NES PAL, 4=Dendy
     int speed_percent{100};
     int turbo_percent{400};
     int state_slot{1};
@@ -82,7 +83,7 @@ struct DesktopLaunchRequest {
     std::optional<int> speed;
     std::optional<int> scale;
     std::optional<bool> famicom;
-    bool pal_model{};
+    std::optional<int> nes_model;
     std::optional<bool> smooth_filter;
     std::optional<bool> integer_scale;
     std::optional<bool> crop_overscan;

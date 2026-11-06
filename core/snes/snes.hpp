@@ -10,6 +10,7 @@ public:
     Snes();
     ~Snes() override;
     bool is_snes() const override { return true; }
+    ConsoleModel console_model() const override { return ConsoleModel::SNES; }
     double frame_rate() const override;
     unsigned sample_rate() const override { return 32000; }
     unsigned sample_channels() const override { return 2; }

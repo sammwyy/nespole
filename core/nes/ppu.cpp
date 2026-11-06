@@ -24,10 +24,11 @@ std::uint8_t reverse_bits(unsigned n) {
 
 void Ppu::power() {
     const auto profile = profile_;
-    const bool pal = pal_;
+    const bool pal = pal_, dendy = dendy_;
     *this = {};
     profile_ = profile;
     pal_ = pal;
+    dendy_ = dendy;
     scanline = pre_render();
     for (std::size_t i = 3; i < pixels.size(); i += 4) pixels[i] = 255;
 }
@@ -131,7 +132,7 @@ std::uint8_t Ppu::read(unsigned reg) {
     auto value = peek(reg);
     switch (reg) {
     case 2:
-        if (scanline == 241 && dot == 1) suppress_vblank_ = true;
+        if (scanline == vblank_line() && dot == 1) suppress_vblank_ = true;
         status_ &= ~128;
         latch_ = false;
         break;
@@ -155,7 +156,7 @@ std::uint8_t Ppu::finish_status_read(std::uint8_t value) {
 void Ppu::write(Cartridge& cart, unsigned reg, std::uint8_t value) {
     drive_bus(value, 255);
     if (profile_.swap_control_mask && reg < 2) reg ^= 1;
-    if (!pal_ && dots < 88974 && (reg == 0 || reg == 1 || reg == 5 || reg == 6)) return;
+    if (!pal_ && !dendy_ && dots < 88974 && (reg == 0 || reg == 1 || reg == 5 || reg == 6)) return;
     switch (reg) {
     case 0: ctrl_ = value; t_ = (t_ & ~0x0c00) | ((value & 3) << 10); break;
     case 1:
@@ -324,7 +325,7 @@ void Ppu::shade_pixel(unsigned x, std::uint8_t entry, std::uint8_t mask) {
     const auto color = rgb(entry & ((mask & 1) ? 0x30 : 0x3f));
     const auto pixel = (scanline * width + x) * 4;
     unsigned emphasis = mask >> 5;
-    if (pal_) emphasis = (emphasis & 4) | ((emphasis & 1) << 1) | ((emphasis & 2) >> 1);
+    if (pal_ || dendy_) emphasis = (emphasis & 4) | ((emphasis & 1) << 1) | ((emphasis & 2) >> 1);
     for (unsigned c = 0; c < 3; ++c) {
         const auto level = (color >> (16 - c * 8)) & 255;
         pixels[pixel + c] = profile_.palette ? ((emphasis & (1u << c)) ? 255 : level)
@@ -381,7 +382,7 @@ void Ppu::tick(Cartridge& cart) {
         if (!rendering() || !render_line()) video_bus_event(cart, v_, PpuBusPhase::Address, PpuFetch::None);
     }
     if (scanline == 240 && dot == 0) video_bus_event(cart, v_, PpuBusPhase::Address, PpuFetch::None);
-    if (scanline == 241 && dot == 1) {
+    if (scanline == vblank_line() && dot == 1) {
         if (!suppress_vblank_) status_ |= 128;
         suppress_vblank_ = false;
         ++frames;
@@ -398,7 +399,7 @@ void Ppu::tick(Cartridge& cart) {
         skipped_dot_ = false;
     }
     const bool fetch = rendering() && render_line();
-    const bool shorten_frame = !pal_ && !profile_.rgb_timing && odd_ && rendering();
+    const bool shorten_frame = !pal_ && !dendy_ && !profile_.rgb_timing && odd_ && rendering();
     if (fetch) {
         if (scanline < 240 && dot >= 1 && dot <= 256) eval_sprite();
         if ((dot >= 1 && dot <= 256) || (dot >= 321 && dot <= 336)) {

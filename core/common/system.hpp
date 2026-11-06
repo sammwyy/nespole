@@ -12,7 +12,7 @@
 
 namespace nespole {
 
-enum class ConsoleModel { NES_NTSC, Famicom, NES_PAL, SNES };
+enum class ConsoleModel { NES_NTSC, Famicom, NES_PAL, SNES, Dendy };
 
 enum Button : std::uint8_t {
     A = 1, B = 2, Select = 4, Start = 8, Up = 16, Down = 32, Left = 64, Right = 128
@@ -47,6 +47,7 @@ class System {
 public:
     virtual ~System() = default;
     virtual bool is_snes() const { return false; }
+    virtual ConsoleModel console_model() const { return ConsoleModel::NES_NTSC; }
     virtual double frame_rate() const { return 60.0988; }
     virtual unsigned sample_rate() const { return 48000; }
     virtual unsigned sample_channels() const { return 1; }

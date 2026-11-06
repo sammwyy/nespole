@@ -17,8 +17,12 @@ public:
     static std::optional<Movie> parse(MovieFormat, std::string_view data, std::string& error);
 
     bool is_snes() const { return snes_; }
+    bool is_pal() const { return pal_; }
     const std::string& game_name() const { return game_name_; }
     std::size_t frame_count() const { return frames_.size(); }
+    std::array<std::uint16_t, 2> frame_buttons(std::size_t index) const {
+        return index < frames_.size() ? frames_[index].buttons : std::array<std::uint16_t, 2>{};
+    }
 
 private:
     struct Frame {
@@ -30,7 +34,7 @@ private:
     static bool parse_bk2(std::string_view, Movie&, std::string&);
 
     friend class Playback;
-    bool snes_{};
+    bool snes_{}, pal_{};
     std::string game_name_;
     std::vector<Frame> frames_;
 };
