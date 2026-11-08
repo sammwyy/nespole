@@ -1358,6 +1358,73 @@ void test_pal_timing_and_state() {
     nes2_pal[12] = 0x03; // RomTiming::Dendy
     require(recommended_nes_model(nes2_pal) == ConsoleModel::Dendy, "NES 2.0 Dendy header selects Dendy");
 }
+
+void test_nsf_and_nsfe_playback() {
+    using namespace nespole;
+    using namespace nespole::nes;
+
+    // Build a minimal NSF2 image with $401B-$401D IRQ timer + $FFFE vector overlay + Pulse 1 output
+    std::vector<std::uint8_t> nsf(128 + 128, 0);
+    std::copy_n("NESM\x1a", 5, nsf.begin());
+    nsf[5] = 2;    // NSF2
+    nsf[6] = 2;    // 2 songs
+    nsf[7] = 1;    // start song 1
+    nsf[8] = 0x00; nsf[9] = 0x80;   // load = $8000
+    nsf[10] = 0x00; nsf[11] = 0x80; // init = $8000
+    nsf[12] = 0x40; nsf[13] = 0x80; // play = $8040
+    std::copy_n("Unit Test NSF2", 14, nsf.begin() + 14);
+    nsf[110] = 0x1a; nsf[111] = 0x41; // 16666 us
+    nsf[124] = 0x10;                  // NSF2 IRQ timer enabled
+    // INIT at $8000: install IRQ handler $8050 into $FFFE/$FFFF, arm $401B-$401D = 200 cycles, enable Pulse 1
+    const std::uint8_t code[]{
+        0xa9, 0x50, 0x8d, 0xfe, 0xff, // LDA #$50; STA $FFFE
+        0xa9, 0x80, 0x8d, 0xff, 0xff, // LDA #$80; STA $FFFF
+        0xa9, 0xc8, 0x8d, 0x1b, 0x40, // LDA #200; STA $401B
+        0xa9, 0x00, 0x8d, 0x1c, 0x40, // LDA #0;   STA $401C
+        0xa9, 0x01, 0x8d, 0x1d, 0x40, // LDA #1;   STA $401D
+        0xa9, 0xbf, 0x8d, 0x00, 0x40, // LDA #$BF; STA $4000
+        0xa9, 0x40, 0x8d, 0x02, 0x40, // LDA #$40; STA $4002
+        0xa9, 0x08, 0x8d, 0x03, 0x40, // LDA #$08; STA $4003
+        0x60,                         // RTS
+    };
+    std::copy_n(code, sizeof(code), nsf.begin() + 128);
+    // PLAY at $8040: INC $6000; RTS
+    const std::uint8_t play_code[]{0xee, 0x00, 0x60, 0x60};
+    std::copy_n(play_code, sizeof(play_code), nsf.begin() + 128 + 0x40);
+    // IRQ at $8050: PHA; LDA $401D; INC $6001; PLA; RTI
+    const std::uint8_t irq_code[]{0x48, 0xad, 0x1d, 0x40, 0xee, 0x01, 0x60, 0x68, 0x40};
+    std::copy_n(irq_code, sizeof(irq_code), nsf.begin() + 128 + 0x50);
+
+    Nes nes;
+    std::string error;
+    require(nes.load_rom(nsf, error) && error.empty(), "Load NSF2 image into Nes");
+    for (int i = 0; i < 6; ++i) nes.run_frame();
+    float peak = 0.f;
+    for (float s : nes.audio_samples()) peak = std::max(peak, std::fabs(s));
+    require(nes.peek(0x6000) >= 4, "NSF2 executes NMI-driven PLAY");
+    require(nes.peek(0x6001) > 10, "NSF2 executes $401D IRQ handler");
+    require(peak > 0.01f, "NSF2 synthesizes non-zero audio");
+    const auto saved = nes.save_state();
+    nes.run_frame();
+    require(nes.load_state(saved, error), "NSF2 save state round-trips cleanly");
+
+    // Minimal NSFE chunked image check
+    std::vector<std::uint8_t> nsfe;
+    auto append_chunk = [&](const char tag[4], std::span<const std::uint8_t> body) {
+        const auto len = static_cast<std::uint32_t>(body.size());
+        for (int i = 0; i < 4; ++i) nsfe.push_back(static_cast<std::uint8_t>(len >> (i * 8)));
+        nsfe.insert(nsfe.end(), tag, tag + 4);
+        nsfe.insert(nsfe.end(), body.begin(), body.end());
+    };
+    nsfe.insert(nsfe.end(), {'N', 'S', 'F', 'E'});
+    const std::uint8_t info_body[]{0x00, 0x80, 0x00, 0x80, 0x01, 0x80, 0x00, 0x01, 0x01, 0x00}; // VRC6 chip bit 0x01
+    const std::uint8_t data_body[]{0x60, 0x60}; // RTS for INIT and PLAY
+    append_chunk("INFO", info_body);
+    append_chunk("DATA", data_body);
+    append_chunk("NEND", {});
+    require(nes.load_rom(nsfe, error) && nes.console_model() == ConsoleModel::Famicom,
+            "NSFE chunked image loads and enables Famicom expansion audio");
+}
 }
 
 int main() {
@@ -1501,4 +1568,5 @@ int main() {
     test_apu_reset_and_frame_counter_block();
     test_ppuaddr_scroll_collision();
     test_pal_timing_and_state();
+    test_nsf_and_nsfe_playback();
 }

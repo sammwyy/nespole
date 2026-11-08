@@ -98,6 +98,7 @@ public:
     virtual bool inhibit_frame_irq_on_power() const { return false; }
     virtual std::optional<std::size_t> fixed_prg_ram_size() const { return std::nullopt; }
     virtual bool overrides_cpu_ram_mirrors(std::uint16_t) const { return false; }
+    virtual bool overrides_apu_test_window() const { return false; }
     virtual MemoryMapping cpu_mapping(std::uint16_t, const CartridgeMemory&, MemoryOperation) const;
     virtual MemoryMapping chr_mapping(std::uint16_t, const CartridgeMemory&, MemoryOperation) const;
     virtual MemoryMapping nametable_mapping(std::uint16_t, MemoryOperation) const;
@@ -144,6 +145,7 @@ public:
     virtual float sample_audio() { return audio(); }
     // Active IRQ level, sampled by the CPU at its normal instruction polling points.
     virtual bool irq() const { return false; }
+    virtual bool poll_nmi() { return false; }
     virtual Mirror mirror() const { return initial_mirror_; }
     virtual bool ram_enabled() const { return true; }
     virtual bool ram_write_protected() const { return false; }

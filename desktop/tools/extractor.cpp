@@ -1,6 +1,7 @@
 #include "tools/extractor.hpp"
 #include "nes/fds_disk.hpp"
 #include "nes/mapper_registry.hpp"
+#include "nes/nsf.hpp"
 #include "nes/rom_header.hpp"
 #include "snes/cartridge.hpp"
 
@@ -72,6 +73,26 @@ RomInspection inspect_rom_image(std::span<const std::uint8_t> image, const std::
         return info;
     }
 
+    if (ext == ".nsf" || ext == ".nsfe" || nes::is_nsf_image(image)) {
+        info.format = "NES Sound Format";
+        info.mapper_id = 31;
+        info.mapper_name = "NSF Audio Driver";
+        std::string err;
+        if (auto nsf = nes::parse_nsf_image(image, err)) {
+            info.prg_rom_bytes = nsf->rom_data.size();
+            std::ostringstream ss;
+            ss << (nsf->version >= 2 ? "NSF2" : "NSF") << " - ";
+            if (!nsf->title.empty()) ss << "\"" << nsf->title << "\" ";
+            if (!nsf->artist.empty()) ss << "by " << nsf->artist << " - ";
+            ss << nsf->total_songs << " track(s)";
+            if (nsf->sound_chips) ss << ", chips=0x" << std::hex << unsigned(nsf->sound_chips) << std::dec;
+            info.summary = ss.str();
+        } else {
+            info.summary = "NSF Audio (" + err + ")";
+        }
+        return info;
+    }
+
     if (ext == ".fds" || ext == ".qd" || nes::is_fds_image(image)) {
         info.is_fds = true;
         info.format = "Famicom Disk System";
@@ -95,7 +116,10 @@ RomInspection inspect_rom_image(std::span<const std::uint8_t> image, const std::
         info.submapper_id = hdr->format == nes::RomFormat::Nes2 ? hdr->submapper : 0;
         if (const auto* reg = nes::find_mapper({info.mapper_id, info.submapper_id})) {
             info.mapper_name = std::string(reg->name);
-        } else {
+        } else if (const auto* base_reg = nes::find_mapper({info.mapper_id, 0})) {
+            info.mapper_name = std::string(base_reg->name);
+        }
+        if (info.mapper_name.empty()) {
             info.mapper_name = "Mapper " + std::to_string(info.mapper_id);
         }
         info.prg_rom_bytes = hdr->prg_rom_size;

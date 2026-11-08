@@ -7,6 +7,14 @@ namespace nespole::nes {
 
 ConsoleModel recommended_nes_model(std::span<const std::uint8_t> image, ConsoleModel fallback) {
     if (is_fds_image(image)) return ConsoleModel::Famicom;
+    if (is_nsf_image(image)) {
+        std::string err;
+        if (auto nsf = parse_nsf_image(image, err)) {
+            if ((nsf->region_flags & 0x03) == 0x01) return ConsoleModel::NES_PAL;
+            if (nsf->sound_chips) return ConsoleModel::Famicom;
+        }
+        return fallback;
+    }
     const auto parsed = parse_rom_header(image);
     if (const auto* header = std::get_if<RomHeader>(&parsed)) {
         if (header->timing == RomTiming::Pal) return ConsoleModel::NES_PAL;
@@ -54,6 +62,18 @@ bool Nes::swap_cartridge(std::span<const std::uint8_t> image, std::span<const st
         rom_identity_ = 14695981039346656037ull;
         for (auto byte : image) rom_identity_ = (rom_identity_ ^ byte) * 1099511628211ull;
         for (auto byte : *fds_bios_) rom_identity_ = (rom_identity_ ^ byte) * 1099511628211ull;
+        return true;
+    }
+    if (is_nsf_image(image)) {
+        auto nsf = parse_nsf_image(image, error);
+        if (!nsf) return false;
+        if (nsf->sound_chips && model_ == ConsoleModel::NES_NTSC) model_ = ConsoleModel::Famicom;
+        if (!cart_.load_nsf(std::move(*nsf), model_ == ConsoleModel::NES_PAL, error)) return false;
+        cpu_.set_decimal_enabled(false);
+        vs_ = {};
+        ppu_.profile_ = {};
+        rom_identity_ = 14695981039346656037ull;
+        for (auto byte : image) rom_identity_ = (rom_identity_ ^ byte) * 1099511628211ull;
         return true;
     }
     const auto parsed = parse_rom_header(image);
@@ -344,6 +364,7 @@ void Nes::finish_cycle(std::uint16_t address, std::optional<CpuBusWrite> write) 
     }
     apu_.tick(cycles_);
     cart_.clock_m2(cycles_, address);
+    if (cart_.poll_nmi()) nmi_pending_ = true;
     if (apu_.sample_due()) apu_.mix(cart_.sample_audio(), cart_.console_audio_enabled(), cart_.apu_audio_enabled());
     if (cycle_hook_) cycle_hook_(cycles_, mapper_irq(), write);
     ++cycles_;
@@ -373,9 +394,9 @@ std::uint8_t Nes::bus_read(std::uint16_t a, BusSource source, std::uint16_t halt
     else if (a < 0x4000) {
         data_bus_ = ppu_.read(extended_ppu ? 0 : a & 7);
         if (a == 0x2002) cart_.ppu_status_read(data_bus_);
-        if (!extended_ppu && ppu_.scanline == 241 && ppu_.dot <= 3 && (a & 7) == 2)
+        if (!extended_ppu && ppu_.scanline == ppu_.vblank_line() && ppu_.dot <= 3 && (a & 7) == 2)
             nmi_pending_ = false;
-    } else if (a >= 0x4020) {
+    } else if (a >= 0x4020 || cart_.overrides_apu_test(a)) {
         const auto protection = vs_.active() ? vs_.read_protection(a) : std::nullopt;
         cart_data = protection ? CpuBusValue{*protection, 0xff} : cart_.read_cpu(a, data_bus_);
         data_bus_ = cart_data.resolve(cart_.cpu_open_bus(data_bus_));

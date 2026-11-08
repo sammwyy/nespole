@@ -1,4 +1,5 @@
 #include "nes/mmc3.hpp"
+#include "common/patch.hpp"
 #include "nes/board.hpp"
 #include "nes/mapper_registry.hpp"
 #include "nes/mmc3_banking.hpp"
@@ -81,6 +82,32 @@ std::size_t Mmc3::chr_index(std::uint16_t a) const {
     const auto bank = chr_bank(a);
     const auto mapped = chip_variant_ == T9552 ? scramble_bank(bank, chr_patterns[scramble_], chr_patterns[2]) : bank;
     return bank_index(mapped, 0x400, a);
+}
+
+void Mmc3::identify_rom(const RomHeader& header, std::span<const std::uint8_t> payload) {
+    if (header.mapper != 4 || header.format == RomFormat::Nes2) return;
+    switch (crc32(payload)) {
+    // HKROM (MMC6): StarTropics (U/E), Zoda's Revenge: StarTropics II
+    case 0x889129cbu:
+    case 0xd054ffb0u:
+    case 0xd9ef17d9u:
+        chip_variant_ = Mmc6;
+        break;
+    // MMC3A / NEC IRQ behavior: blargg 6-MMC6 (v1), 6-MMC3_alt (v2), and 5.MMC3_rev_A tests
+    case 0xa512bdf6u:
+    case 0x633afe6fu:
+    case 0xf312d1deu:
+        chip_variant_ = Nec;
+        break;
+    // Acclaim MC-ACC (falling-edge A12 prescaler)
+    case 0x40bb760bu: // Incredible Crash Dummies (USA)
+    case 0x90c773c1u: // Mickey's Safari in Letterland (USA)
+    case 0x2f18a912u: // Simpsons: Bart vs. the World (USA)
+        chip_variant_ = McAcc;
+        break;
+    default:
+        break;
+    }
 }
 
 void Mmc3::configure_memory(CartridgeMemory& memory) const {

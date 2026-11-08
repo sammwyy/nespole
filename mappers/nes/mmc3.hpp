@@ -10,6 +10,7 @@ public:
     void power() override;
     std::size_t prg_index(std::uint16_t a) const override;
     std::size_t chr_index(std::uint16_t a) const override;
+    void identify_rom(const RomHeader& header, std::span<const std::uint8_t> payload) override;
     void configure_memory(CartridgeMemory&) const override;
     MemoryMapping cpu_mapping(std::uint16_t, const CartridgeMemory&, MemoryOperation) const override;
     void write_memory_register(std::uint16_t, std::uint8_t, std::uint64_t, CartridgeMemory&) override;
@@ -44,7 +45,7 @@ private:
     unsigned mmc6_read_bit(std::uint16_t address) const;
     static MemoryMapping mmc6_ram_mapping(std::size_t offset, const CartridgeMemory&, MemoryAccess);
 
-    const unsigned chip_variant_;
+    unsigned chip_variant_;
     const IrqRevision irq_revision_;
     const ZeroLatchIrq zero_latch_irq_;
     Mirror mirror_{};

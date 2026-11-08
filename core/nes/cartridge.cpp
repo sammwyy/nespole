@@ -175,6 +175,28 @@ bool Cartridge::load_fds(FdsDisk disk, std::span<const std::uint8_t> bios, std::
     return true;
 }
 
+bool Cartridge::load_nsf(NsfHeader nsf, bool pal_mode, std::string& error) {
+    RomHeader header{};
+    header.format = RomFormat::Nes2;
+    header.mapper = 31;
+    header.prg_rom_size = nsf.rom_data.size();
+    header.chr_ram_size = 8192;
+    header.nametable_layout = NametableLayout::Horizontal;
+
+    CartridgeMemory memory;
+    const auto region = [&](MemoryRegion id) -> auto& { return memory.storage_[static_cast<std::size_t>(id)]; };
+    region(MemoryRegion::ChrRam).resize(8192);
+    region(MemoryRegion::CartVram).resize(2048);
+
+    auto board = std::make_unique<NsfBoard>(header, std::move(nsf), pal_mode);
+    memory_ = std::move(memory);
+    board_ = std::move(board);
+    mapper_ = 31;
+    power();
+    error.clear();
+    return true;
+}
+
 void Cartridge::power() {
     if (!board_) return;
     board_->power(memory_);
@@ -196,13 +218,14 @@ CpuBusValue Cartridge::mapped_cpu(std::uint16_t a) const {
 }
 
 CpuBusValue Cartridge::read_cpu(std::uint16_t a, std::uint8_t open_bus) {
-    if (!board_ || (a < 0x4020 && !overrides_cpu_ram(a))) return {};
+    if (!board_ || (a < 0x4020 && !overrides_cpu_ram(a) && !overrides_apu_test(a))) return {};
     board_->cpu_read_strobe(a);
     return board_->cpu_read_with_open_bus(a, mapped_cpu(a), open_bus);
 }
 
 CpuBusValue Cartridge::peek_cpu(std::uint16_t a) const {
-    return board_ && (a >= 0x4020 || overrides_cpu_ram(a)) ? board_->cpu_peek(a, mapped_cpu(a)) : CpuBusValue{};
+    return board_ && (a >= 0x4020 || overrides_cpu_ram(a) || overrides_apu_test(a))
+        ? board_->cpu_peek(a, mapped_cpu(a)) : CpuBusValue{};
 }
 
 bool Cartridge::write_ram(std::uint16_t a, std::uint8_t value) {
@@ -212,7 +235,7 @@ bool Cartridge::write_ram(std::uint16_t a, std::uint8_t value) {
 void Cartridge::write_cpu(std::uint16_t a, std::uint8_t v, std::uint64_t cycle) {
     if (!board_) return;
     if (a >= 0x8000 && board_->bus_conflicts()) v &= mapped_cpu(a).resolve(0xff);
-    if (board_->cpu_write(a, v, cycle) || (a < 0x4020 && !overrides_cpu_ram(a))) return;
+    if (board_->cpu_write(a, v, cycle) || (a < 0x4020 && !overrides_cpu_ram(a) && !overrides_apu_test(a))) return;
     write_ram(a, v);
     board_->write_memory_register(a, v, cycle, memory_);
 }

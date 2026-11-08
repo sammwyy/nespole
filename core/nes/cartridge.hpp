@@ -2,6 +2,7 @@
 
 #include "nes/fds_disk.hpp"
 #include "nes/mapper.hpp"
+#include "nes/nsf.hpp"
 
 #include <string>
 
@@ -17,6 +18,7 @@ public:
 
     bool load(std::span<const std::uint8_t> image, std::string& error, std::span<const std::uint8_t> original = {});
     bool load_fds(FdsDisk disk, std::span<const std::uint8_t> bios, std::string& error);
+    bool load_nsf(NsfHeader nsf, bool pal_mode, std::string& error);
     void power();
     void reset();
     bool loaded() const { return bool(board_); }
@@ -31,6 +33,9 @@ public:
     bool apu_audio_enabled() const { return !board_ || board_->apu_audio_enabled(); }
     bool overrides_cpu_ram(std::uint16_t a) const {
         return a >= 0x0800 && a < 0x2000 && board_ && board_->overrides_cpu_ram_mirrors(a);
+    }
+    bool overrides_apu_test(std::uint16_t a) const {
+        return a >= 0x4018 && a < 0x4020 && board_ && board_->overrides_apu_test_window();
     }
     const Peripheral* peripheral(PeripheralKind kind) const { return board_ ? board_->peripheral(kind) : nullptr; }
     Peripheral* peripheral(PeripheralKind kind) {
@@ -60,6 +65,7 @@ public:
                           std::uint8_t open_bus = 0);
     void ppu_status_read(std::uint8_t value) { if (board_) board_->ppu_status_read(value); }
     bool irq() const { return board_ && board_->irq(); }
+    bool poll_nmi() { return board_ && board_->poll_nmi(); }
     float audio() const { return board_ ? board_->audio() : 0.f; }
     float sample_audio() { return board_ ? board_->sample_audio() : 0.f; }
 
