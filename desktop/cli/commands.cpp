@@ -45,6 +45,9 @@ struct Options {
     std::uint32_t start_addr{0x8000}, end_addr{0x81ff};
     bool pseudo_c{};
     bool explicit_model{};
+    bool famicom_mic{};
+    nespole::nes::ControllerType port1{nespole::nes::ControllerType::Standard};
+    nespole::nes::ControllerType port2{nespole::nes::ControllerType::Standard};
     nespole::ConsoleModel model{nespole::ConsoleModel::NES_NTSC};
 };
 struct Entry { std::string name; std::uint16_t address; };
@@ -172,6 +175,23 @@ std::optional<Options> parse_headless_options(std::span<const fs::path> args) {
             } else return {};
         } else if (flag == "--frames" && o.command == "run") {
             if (!number(utf8(arg), o.frames) || !o.frames) return {};
+        } else if ((flag == "--port1" || flag == "--port2") && o.command == "run") {
+            const auto v = lower_ascii(utf8(arg));
+            nespole::nes::ControllerType ct{};
+            if (v == "pad" || v == "standard") ct = nespole::nes::ControllerType::Standard;
+            else if (v == "fourscore") ct = nespole::nes::ControllerType::FourScore;
+            else if (v == "zapper") ct = nespole::nes::ControllerType::Zapper;
+            else if (v == "vaus" || v == "paddle") ct = nespole::nes::ControllerType::Vaus;
+            else if (v == "powerpad") ct = nespole::nes::ControllerType::PowerPad;
+            else if (v == "snespad") ct = nespole::nes::ControllerType::SnesPad;
+            else if (v == "snesmouse") ct = nespole::nes::ControllerType::SnesMouse;
+            else return {};
+            if (flag == "--port1") o.port1 = ct;
+            else o.port2 = ct;
+        } else if (flag == "--mic" && o.command == "run") {
+            unsigned v{};
+            if (!number(utf8(arg), v) || v > 1) return {};
+            o.famicom_mic = v != 0;
         } else if (flag == "--model" && o.command == "run") {
             o.explicit_model = true;
             if (arg == "auto") o.explicit_model = false;
@@ -618,6 +638,10 @@ int nespole::cli::run_headless(std::span<const fs::path> args) {
         }
     }
     Nes nes(chosen_model);
+    nes.controllers().set_port_type(0, o->port1);
+    if (o->port1 != nespole::nes::ControllerType::FourScore)
+        nes.controllers().set_port_type(1, o->port2);
+    nes.controllers().set_famicom_mic(o->famicom_mic);
     fs::path bios_path = o->bios;
     if (bios_path.empty() && nespole::nes::is_fds_image(rom)) {
         const auto fallback = nespole::config_dir() / "disksys.rom";

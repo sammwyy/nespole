@@ -3,6 +3,7 @@
 #include "common/system.hpp"
 #include "nes/apu.hpp"
 #include "nes/cartridge.hpp"
+#include "nes/controllers.hpp"
 #include "nes/cpu.hpp"
 #include "nes/ppu.hpp"
 
@@ -79,6 +80,8 @@ public:
     std::span<const float> audio_samples() const override { return apu_.samples; }
     void set_input(unsigned port, std::uint16_t buttons) override;
     void set_arcade_input(std::uint8_t mask) override { vs_.set_input(mask); cart_.set_arcade_input(mask); }
+    ControllerBus& controllers() { return controllers_; }
+    const ControllerBus& controllers() const { return controllers_; }
     DebugState debug_state() const override;
     std::uint8_t peek(std::uint32_t address) const override;
     ConsoleModel model() const { return model_; }
@@ -144,6 +147,8 @@ private:
     VsSystem vs_;
     std::array<std::uint8_t, 2048> ram_{};
     std::array<std::uint8_t, 2> input_{}, latched_input_{};
+    std::array<std::uint16_t, 2> wide_input_{};
+    ControllerBus controllers_;
     std::array<unsigned, 2> shift_delay_{};
     bool strobe_{}, strobed_{}, nmi_line_{}, nmi_pending_{}, dma_pending_{};
     std::uint8_t pal_subcycle_{};

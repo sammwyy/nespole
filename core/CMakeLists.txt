@@ -15,6 +15,7 @@ add_library(nespole_core STATIC
     nes/apu.cpp
     nes/cartridge.cpp
     nes/cartridge_memory.cpp
+    nes/controllers.cpp
     nes/cpu.cpp
     nes/fds_board.cpp
     nes/fds_disk.cpp

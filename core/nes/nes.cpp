@@ -164,6 +164,8 @@ void Nes::power_console() {
     ram_.fill(0);
     input_.fill(0);
     latched_input_.fill(0);
+    wide_input_.fill(0);
+    controllers_.reset_state();
     shift_delay_.fill(0);
     ppu_.pal_ = model_ == ConsoleModel::NES_PAL;
     ppu_.dendy_ = model_ == ConsoleModel::Dendy;
@@ -300,7 +302,12 @@ std::array<AudioChannel, 8> Nes::audio_channels() const {
 }
 
 void Nes::set_input(unsigned port, std::uint16_t buttons) {
-    if (port < input_.size()) input_[port] = buttons;
+    if (port < input_.size()) {
+        input_[port] = static_cast<std::uint8_t>(buttons);
+        wide_input_[port] = buttons;
+    } else if (port < 4) {
+        controllers_.set_extra_pad(port - 2, buttons);
+    }
 }
 
 DebugState Nes::debug_state() const {
@@ -310,6 +317,11 @@ DebugState Nes::debug_state() const {
 std::uint8_t Nes::controller(unsigned port) const {
     if (vs_.active()) return vs_.controller(port, latched_input_[port] & 1);
     const auto open_bus = cart_.cpu_open_bus(data_bus_) & 0xe0 & ~cart_.expansion_port_driven_bits(port);
+    if (controllers_.non_default()) {
+        return open_bus |
+               controllers_.read_bits(port, model_ == ConsoleModel::Famicom, ppu_.scanline, ppu_.dot, ppu_.pixels) |
+               cart_.expansion_port_read(port);
+    }
     return open_bus | (latched_input_[port] & 1) | cart_.expansion_port_read(port);
 }
 
@@ -355,11 +367,14 @@ void Nes::finish_cycle(std::uint16_t address, std::optional<CpuBusWrite> write) 
     }
     for (unsigned port = 0; port < input_.size(); ++port) {
         if (strobe_) shift_delay_[port] = 0;
-        else if (shift_delay_[port] && !--shift_delay_[port])
+        else if (shift_delay_[port] && !--shift_delay_[port]) {
             latched_input_[port] = (latched_input_[port] >> 1) | 128;
+            if (controllers_.non_default()) controllers_.shift(port, false);
+        }
     }
     if (!(cycles_ & 1) && strobe_ && !strobed_) {
         latched_input_ = vs_.route(input_);
+        if (controllers_.non_default()) controllers_.latch(wide_input_);
         strobed_ = true;
     }
     apu_.tick(cycles_);
@@ -407,6 +422,8 @@ std::uint8_t Nes::bus_read(std::uint16_t a, BusSource source, std::uint16_t halt
         if (source != BusSource::Dmc) value = internal_bus_ = status;
     } else if (active && (reg == 0x16 || reg == 0x17)) {
         const auto port = reg - 0x16;
+        if (strobe_ && controllers_.non_default() && source != BusSource::Dmc)
+            controllers_.shift(port, true);
         shift_delay_[port] = 2;
         strobed_ = false;
         if (source == BusSource::Oam && a >= 0x8000) data_bus_ = cart_data.resolve(controller(port));

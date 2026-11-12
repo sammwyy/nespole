@@ -1425,6 +1425,81 @@ void test_nsf_and_nsfe_playback() {
     require(nes.load_rom(nsfe, error) && nes.console_model() == ConsoleModel::Famicom,
             "NSFE chunked image loads and enables Famicom expansion audio");
 }
+
+void test_input_peripherals() {
+    using namespace nespole;
+    using namespace nespole::nes;
+    std::string error;
+
+    Nes fc(ConsoleModel::Famicom);
+    require(fc.load_rom(cartridge(), error), "Load Famicom mic test ROM");
+    fc.controllers().set_famicom_mic(true);
+    require((MapperBusTestAccess::read(fc, 0x4016) & 0x04) == 0x04, "Famicom microphone drives $4016 bit 2");
+    fc.controllers().set_famicom_mic(false);
+    require((MapperBusTestAccess::read(fc, 0x4016) & 0x04) == 0x00, "Silent Famicom microphone clears $4016 bit 2");
+
+    Nes fs;
+    require(fs.load_rom(cartridge(), error), "Load Four Score test ROM");
+    fs.controllers().set_port_type(0, ControllerType::FourScore);
+    fs.set_input(0, A | Start);
+    fs.set_input(1, B);
+    fs.set_input(2, Left);
+    fs.set_input(3, Right);
+    MapperBusTestAccess::write(fs, 0x4016, 1);
+    MapperBusTestAccess::read(fs, 0);
+    MapperBusTestAccess::write(fs, 0x4016, 0);
+    auto read_byte_lsb = [&](std::uint16_t reg) {
+        std::uint8_t v = 0;
+        for (unsigned i = 0; i < 8; ++i) {
+            v |= static_cast<std::uint8_t>((MapperBusTestAccess::read(fs, reg) & 1u) << i);
+            MapperBusTestAccess::read(fs, 0); // let shift_delay complete
+        }
+        return v;
+    };
+    const auto p1 = read_byte_lsb(0x4016);
+    const auto p3 = read_byte_lsb(0x4016);
+    const auto sig1 = read_byte_lsb(0x4016);
+    const auto p2 = read_byte_lsb(0x4017);
+    const auto p4 = read_byte_lsb(0x4017);
+    const auto sig2 = read_byte_lsb(0x4017);
+    require(p1 == (A | Start) && p3 == Left && sig1 == 0x08 && p2 == B && p4 == Right && sig2 == 0x04,
+            "Four Score shifts P1/P3/$10 and P2/P4/$20 signatures");
+
+    Nes zap;
+    require(zap.load_rom(cartridge(), error), "Load Zapper test ROM");
+    zap.controllers().set_port_type(1, ControllerType::Zapper);
+    zap.debug_write(MemorySpace::Palette, 0, 0x30); // White backdrop
+    zap.run_frame();
+    zap.controllers().set_pointer({10, 10, 0, 0, true, false});
+    // Advance into scanline 12 so beam is within phosphor window of (10, 10)
+    while (zap.debug_state().scanline != 12) zap.step(Step::Scanline);
+    const auto zval = MapperBusTestAccess::read(zap, 0x4017);
+    require((zval & 0x18) == 0x10, "Zapper reports trigger=1 (bit 4) and light detected=0 (bit 3) over bright pixel");
+    zap.controllers().set_pointer({-1, -1, 0, 0, false, false});
+    require((MapperBusTestAccess::read(zap, 0x4017) & 0x18) == 0x08, "Offscreen Zapper reports no light (bit 3 = 1)");
+
+    Nes sm;
+    require(sm.load_rom(cartridge(), error), "Load SNES Mouse test ROM");
+    sm.controllers().set_port_type(0, ControllerType::SnesMouse);
+    sm.controllers().set_pointer({50, 50, 5, -3, true, false});
+    MapperBusTestAccess::write(sm, 0x4016, 1);
+    MapperBusTestAccess::read(sm, 0x4016); // Cycle sensitivity 0 -> 1 while strobe=1
+    MapperBusTestAccess::write(sm, 0x4016, 0);
+    auto read_byte_msb = [&](std::uint16_t reg) {
+        std::uint8_t v = 0;
+        for (unsigned i = 0; i < 8; ++i) {
+            v = static_cast<std::uint8_t>((v << 1) | (MapperBusTestAccess::read(sm, reg) & 1u));
+            MapperBusTestAccess::read(sm, 0);
+        }
+        return v;
+    };
+    const auto mb0 = read_byte_msb(0x4016);
+    const auto mb1 = read_byte_msb(0x4016);
+    const auto mdy = read_byte_msb(0x4016);
+    const auto mdx = read_byte_msb(0x4016);
+    require(mb0 == 0x00 && mb1 == 0x51 && mdy == 0x83 && mdx == 0x05,
+            "SNES Mouse shifts button+sensitivity+signature (0x51) and signed dy/dx deltas");
+}
 }
 
 int main() {
@@ -1569,4 +1644,5 @@ int main() {
     test_ppuaddr_scroll_collision();
     test_pal_timing_and_state();
     test_nsf_and_nsfe_playback();
+    test_input_peripherals();
 }
