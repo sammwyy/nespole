@@ -1500,6 +1500,29 @@ void test_input_peripherals() {
     require(mb0 == 0x00 && mb1 == 0x51 && mdy == 0x83 && mdx == 0x05,
             "SNES Mouse shifts button+sensitivity+signature (0x51) and signed dy/dx deltas");
 }
+
+void test_hardware_quirks() {
+    using namespace nespole;
+    using namespace nespole::nes;
+    std::string error;
+
+    Nes n;
+    n.set_quirks({.ram_init = RamInitPattern::HardwareStripe});
+    require(n.load_rom(cartridge(), error), "Load RAM stripe test ROM");
+    require(n.peek(0x0000) == 0x00 && n.peek(0x0004) == 0xff && n.peek(0x07fc) == 0xff,
+            "HardwareStripe initializes 6116 4-byte alternating $00/$FF RAM stripes");
+
+    Nes decay;
+    decay.set_quirks({.oam_decay = true});
+    require(decay.load_rom(cartridge(), error), "Load OAM decay test ROM");
+    MapperBusTestAccess::write(decay, 0x2003, 0x00);
+    MapperBusTestAccess::write(decay, 0x2004, 0x12);
+    MapperBusTestAccess::write(decay, 0x2003, 0x00);
+    require(MapperBusTestAccess::read(decay, 0x2004) == 0x12, "Freshly written OAM byte is retained before decay");
+    decay.run_frame(); // Rendering stays disabled (> 89,000 dots > 9,000-dot decay threshold)
+    MapperBusTestAccess::write(decay, 0x2003, 0x00);
+    require(MapperBusTestAccess::read(decay, 0x2004) == 0xff, "Unrefreshed OAM row decays to $FF after forced blanking");
+}
 }
 
 int main() {
@@ -1645,4 +1668,5 @@ int main() {
     test_pal_timing_and_state();
     test_nsf_and_nsfe_playback();
     test_input_peripherals();
+    test_hardware_quirks();
 }

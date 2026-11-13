@@ -36,6 +36,7 @@ public:
     std::vector<float> samples;
     std::uint8_t mute{};
     void set_region(bool pal, bool dendy = false) { pal_ = pal; dendy_ = dendy; }
+    void set_dmc_duplication(bool enabled) { dmc_duplication_ = enabled; }
     std::array<AudioChannel, 5> channels() const;
 
 private:
@@ -78,7 +79,7 @@ private:
     std::uint8_t dmc_shift_{}, dmc_buffer_{};
     unsigned dmc_delay_{}, dmc_disable_{};
     bool dmc_loop_{}, dmc_irq_enable_{}, dmc_irq_{}, dmc_silence_{true};
-    bool dmc_request_{}, dmc_implicit_{}, dmc_arm_implicit_{}, dmc_active_{}, pal_{}, dendy_{};
+    bool dmc_request_{}, dmc_implicit_{}, dmc_arm_implicit_{}, dmc_active_{}, pal_{}, dendy_{}, dmc_duplication_{};
     unsigned sample_clock_{};
     float last_mix_{}, high_pass_{};
 };

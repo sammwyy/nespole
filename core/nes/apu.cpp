@@ -40,11 +40,12 @@ unsigned Apu::Pulse::output(bool first) const {
 
 void Apu::power() {
     const auto channel_mute = mute;
-    const bool pal = pal_, dendy = dendy_;
+    const bool pal = pal_, dendy = dendy_, dup = dmc_duplication_;
     *this = {};
     mute = channel_mute;
     pal_ = pal;
     dendy_ = dendy;
+    dmc_duplication_ = dup;
 }
 void Apu::reset(bool preserve_frame_counter_control) {
     enables_ = 0;
@@ -87,9 +88,17 @@ void Apu::dma_complete(std::uint8_t value) {
     if (!dmc_left_) return;
     dmc_buffer_ = value;
     dmc_address_ = dmc_address_ == 0xffff ? 0x8000 : dmc_address_ + 1;
+    const auto& dmc_periods = pal_ ? dmc_periods_pal : dmc_periods_ntsc;
     if (!--dmc_left_) {
         if (dmc_loop_) restart_dmc();
-        else {
+        else if (dmc_duplication_ && dmc_size_ == 1 && dmc_bits_ == 8 &&
+                 dmc_lfsr_ == unsigned(dmc_periods[dmc_rate_])) {
+            dmc_shift_ = dmc_buffer_;
+            dmc_silence_ = false;
+            restart_dmc();
+            dmc_active_ = true;
+            dmc_request_ = true;
+        } else {
             dmc_active_ = false;
             if (dmc_irq_enable_) dmc_irq_ = true;
         }
@@ -168,7 +177,7 @@ void Apu::write(unsigned address, std::uint8_t v, std::uint64_t cycle) {
         if (v & 16) {
             if (!dmc_left_) {
                 restart_dmc();
-                if (dmc_silence_) dmc_delay_ = 2;
+                if (dmc_silence_ || dmc_duplication_) dmc_delay_ = 2;
             }
             if (dmc_lfsr_ == ((cycle & 1) ? 8u : 17u)) dmc_arm_implicit_ = true;
         }
@@ -269,8 +278,10 @@ void Apu::tick(std::uint64_t cycle) {
         dmc_lfsr_ = (dmc_lfsr_ >> 1) | (feedback ? 0x100 : 0);
     } else if (dmc_delay_ && !--dmc_delay_ && !dmc_request_) {
         dmc_request_ = true;
-        dmc_shift_ = dmc_buffer_;
-        dmc_silence_ = false;
+        if (!dmc_duplication_) {
+            dmc_shift_ = dmc_buffer_;
+            dmc_silence_ = false;
+        }
     }
     if (dmc_disable_ && !--dmc_disable_) {
         dmc_active_ = enables_ & 16;

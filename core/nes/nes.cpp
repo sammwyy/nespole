@@ -160,8 +160,21 @@ void Nes::power() {
     power_console();
 }
 
+void Nes::set_quirks(const NesQuirks& quirks) {
+    quirks_ = quirks;
+    apu_.set_dmc_duplication(quirks_.dmc_sample_duplication);
+    ppu_.oam_decay_ = quirks_.oam_decay;
+    ppu_.scroll_glitch_2000_ = quirks_.ppu_2000_scroll_glitch;
+}
+
 void Nes::power_console() {
-    ram_.fill(0);
+    switch (quirks_.ram_init) {
+    case RamInitPattern::Zeros: ram_.fill(0x00); break;
+    case RamInitPattern::Ones: ram_.fill(0xff); break;
+    case RamInitPattern::HardwareStripe:
+        for (std::size_t i = 0; i < ram_.size(); ++i) ram_[i] = (i & 4) ? 0xff : 0x00;
+        break;
+    }
     input_.fill(0);
     latched_input_.fill(0);
     wide_input_.fill(0);
@@ -169,9 +182,13 @@ void Nes::power_console() {
     shift_delay_.fill(0);
     ppu_.pal_ = model_ == ConsoleModel::NES_PAL;
     ppu_.dendy_ = model_ == ConsoleModel::Dendy;
+    ppu_.oam_decay_ = quirks_.oam_decay;
+    ppu_.scroll_glitch_2000_ = quirks_.ppu_2000_scroll_glitch;
     apu_.set_region(model_ == ConsoleModel::NES_PAL, model_ == ConsoleModel::Dendy);
+    apu_.set_dmc_duplication(quirks_.dmc_sample_duplication);
     vs_.power();
     ppu_.power();
+    for (unsigned i = 0; i < (quirks_.ppu_phase & 3u); ++i) ppu_.tick(cart_);
     apu_.power();
     cpu_.power();
     cycles_ = 0;

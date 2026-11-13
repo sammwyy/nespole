@@ -44,6 +44,10 @@ struct DesktopSettings {
     int turbo_percent{400};
     int state_slot{1};
     bool pause_on_focus_loss{false};
+    bool dmc_duplication{false};
+    bool oam_decay{false};
+    bool ppu_2000_glitch{false};
+    int ram_init_pattern{0}; // 0=Zeros, 1=Ones, 2=Stripe
 
     // UI / Gallery
     GalleryViewMode gallery_mode{GalleryViewMode::GridCards};

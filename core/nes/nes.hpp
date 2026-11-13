@@ -12,6 +12,16 @@
 
 namespace nespole::nes {
 
+enum class RamInitPattern : std::uint8_t { Zeros = 0, Ones = 1, HardwareStripe = 2 };
+
+struct NesQuirks {
+    bool dmc_sample_duplication{};
+    bool oam_decay{};
+    bool ppu_2000_scroll_glitch{};
+    RamInitPattern ram_init{RamInitPattern::Zeros};
+    std::uint8_t ppu_phase{};
+};
+
 ConsoleModel recommended_nes_model(std::span<const std::uint8_t> image,
                                    ConsoleModel fallback = ConsoleModel::NES_NTSC);
 
@@ -82,6 +92,8 @@ public:
     void set_arcade_input(std::uint8_t mask) override { vs_.set_input(mask); cart_.set_arcade_input(mask); }
     ControllerBus& controllers() { return controllers_; }
     const ControllerBus& controllers() const { return controllers_; }
+    void set_quirks(const NesQuirks& quirks);
+    const NesQuirks& quirks() const { return quirks_; }
     DebugState debug_state() const override;
     std::uint8_t peek(std::uint32_t address) const override;
     ConsoleModel model() const { return model_; }
@@ -149,6 +161,7 @@ private:
     std::array<std::uint8_t, 2> input_{}, latched_input_{};
     std::array<std::uint16_t, 2> wide_input_{};
     ControllerBus controllers_;
+    NesQuirks quirks_;
     std::array<unsigned, 2> shift_delay_{};
     bool strobe_{}, strobed_{}, nmi_line_{}, nmi_pending_{}, dma_pending_{};
     std::uint8_t pal_subcycle_{};

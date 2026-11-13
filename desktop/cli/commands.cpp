@@ -48,6 +48,7 @@ struct Options {
     bool famicom_mic{};
     nespole::nes::ControllerType port1{nespole::nes::ControllerType::Standard};
     nespole::nes::ControllerType port2{nespole::nes::ControllerType::Standard};
+    nespole::nes::NesQuirks quirks{};
     nespole::ConsoleModel model{nespole::ConsoleModel::NES_NTSC};
 };
 struct Entry { std::string name; std::uint16_t address; };
@@ -192,6 +193,28 @@ std::optional<Options> parse_headless_options(std::span<const fs::path> args) {
             unsigned v{};
             if (!number(utf8(arg), v) || v > 1) return {};
             o.famicom_mic = v != 0;
+        } else if (flag == "--dmc-duplication" && o.command == "run") {
+            unsigned v{};
+            if (!number(utf8(arg), v) || v > 1) return {};
+            o.quirks.dmc_sample_duplication = v != 0;
+        } else if (flag == "--oam-decay" && o.command == "run") {
+            unsigned v{};
+            if (!number(utf8(arg), v) || v > 1) return {};
+            o.quirks.oam_decay = v != 0;
+        } else if (flag == "--ppu-2000-glitch" && o.command == "run") {
+            unsigned v{};
+            if (!number(utf8(arg), v) || v > 1) return {};
+            o.quirks.ppu_2000_scroll_glitch = v != 0;
+        } else if (flag == "--ram-init" && o.command == "run") {
+            const auto v = lower_ascii(utf8(arg));
+            if (v == "zero" || v == "00") o.quirks.ram_init = nespole::nes::RamInitPattern::Zeros;
+            else if (v == "ff" || v == "ones") o.quirks.ram_init = nespole::nes::RamInitPattern::Ones;
+            else if (v == "stripe" || v == "hardware") o.quirks.ram_init = nespole::nes::RamInitPattern::HardwareStripe;
+            else return {};
+        } else if (flag == "--ppu-phase" && o.command == "run") {
+            unsigned v{};
+            if (!number(utf8(arg), v) || v > 3) return {};
+            o.quirks.ppu_phase = static_cast<std::uint8_t>(v);
         } else if (flag == "--model" && o.command == "run") {
             o.explicit_model = true;
             if (arg == "auto") o.explicit_model = false;
@@ -638,6 +661,7 @@ int nespole::cli::run_headless(std::span<const fs::path> args) {
         }
     }
     Nes nes(chosen_model);
+    nes.set_quirks(o->quirks);
     nes.controllers().set_port_type(0, o->port1);
     if (o->port1 != nespole::nes::ControllerType::FourScore)
         nes.controllers().set_port_type(1, o->port2);

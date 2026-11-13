@@ -100,6 +100,10 @@ void DesktopSettings::load(const std::filesystem::path& file) {
     turbo_percent = std::clamp(doc.value("turbo_percent", turbo_percent), 150, 800);
     state_slot = std::clamp(doc.value("state_slot", state_slot), 1, 9);
     pause_on_focus_loss = doc.value("pause_on_focus_loss", pause_on_focus_loss);
+    dmc_duplication = doc.value("dmc_duplication", dmc_duplication);
+    oam_decay = doc.value("oam_decay", oam_decay);
+    ppu_2000_glitch = doc.value("ppu_2000_glitch", ppu_2000_glitch);
+    ram_init_pattern = std::clamp(doc.value("ram_init_pattern", ram_init_pattern), 0, 2);
 
     gallery_mode = doc.value("gallery_mode", int(gallery_mode)) == 1
         ? GalleryViewMode::ListView : GalleryViewMode::GridCards;
@@ -166,6 +170,10 @@ bool DesktopSettings::save(const std::filesystem::path& file) const {
         {"turbo_percent", turbo_percent},
         {"state_slot", state_slot},
         {"pause_on_focus_loss", pause_on_focus_loss},
+        {"dmc_duplication", dmc_duplication},
+        {"oam_decay", oam_decay},
+        {"ppu_2000_glitch", ppu_2000_glitch},
+        {"ram_init_pattern", ram_init_pattern},
         {"gallery_mode", static_cast<int>(gallery_mode)},
         {"online_covers", online_covers},
         {"check_updates", check_updates},

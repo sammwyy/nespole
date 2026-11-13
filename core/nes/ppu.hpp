@@ -49,6 +49,7 @@ private:
     unsigned secondary_address() const;
     void advance_secondary();
     void drive_bus(std::uint8_t value, unsigned bits);
+    void touch_oam(unsigned addr);
     void eval_sprite();
     void fetch_sprite(Cartridge& cart);
     void shade_pixel(unsigned x, std::uint8_t entry, std::uint8_t mask);
@@ -60,6 +61,7 @@ private:
     std::array<std::uint8_t, 32> palette_{};
     std::array<std::uint8_t, 2> dac_pipe_{};
     std::array<std::uint8_t, 256> oam_{};
+    std::array<std::uint64_t, 32> oam_row_access_{};
     std::array<std::uint8_t, 32> secondary_{};
     std::array<std::uint8_t, 8> secondary_index_{};
     std::array<Sprite, 8> sprites_{};
@@ -73,7 +75,7 @@ private:
     std::uint64_t address_copy_{}, hit_dot_{}, overflow_dot_{}, mask_update_{};
     int corrupt_row_{-1};
     bool latch_{}, odd_{}, skipped_dot_{}, suppress_vblank_{}, eval_done_{}, secondary_full_{}, overflow_found_{};
-    bool data_write_pending_{}, pal_{}, dendy_{};
+    bool data_write_pending_{}, pal_{}, dendy_{}, oam_decay_{}, scroll_glitch_2000_{};
     VsPpuProfile profile_;
 };
 

@@ -24,11 +24,13 @@ std::uint8_t reverse_bits(unsigned n) {
 
 void Ppu::power() {
     const auto profile = profile_;
-    const bool pal = pal_, dendy = dendy_;
+    const bool pal = pal_, dendy = dendy_, decay = oam_decay_, g2000 = scroll_glitch_2000_;
     *this = {};
     profile_ = profile;
     pal_ = pal;
     dendy_ = dendy;
+    oam_decay_ = decay;
+    scroll_glitch_2000_ = g2000;
     scanline = pre_render();
     for (std::size_t i = 3; i < pixels.size(); i += 4) pixels[i] = 255;
 }
@@ -128,7 +130,19 @@ std::uint8_t Ppu::peek(unsigned reg) const {
     return bus_;
 }
 
+void Ppu::touch_oam(unsigned addr) {
+    const unsigned row = (addr >> 3) & 31u;
+    if (oam_decay_ && !pal_ && dots > oam_row_access_[row] + 9000) {
+        for (unsigned i = 0; i < 8; ++i) {
+            const unsigned idx = row * 8 + i;
+            oam_[idx] = (idx & 3) == 2 ? 0xe3 : 0xff;
+        }
+    }
+    oam_row_access_[row] = dots;
+}
+
 std::uint8_t Ppu::read(unsigned reg) {
+    if (reg == 4 && !(rendering() && render_line())) touch_oam(oamaddr_);
     auto value = peek(reg);
     switch (reg) {
     case 2:
@@ -154,11 +168,17 @@ std::uint8_t Ppu::finish_status_read(std::uint8_t value) {
 }
 
 void Ppu::write(Cartridge& cart, unsigned reg, std::uint8_t value) {
+    const auto prev_bus = bus_;
     drive_bus(value, 255);
     if (profile_.swap_control_mask && reg < 2) reg ^= 1;
     if (!pal_ && !dendy_ && dots < 88974 && (reg == 0 || reg == 1 || reg == 5 || reg == 6)) return;
     switch (reg) {
-    case 0: ctrl_ = value; t_ = (t_ & ~0x0c00) | ((value & 3) << 10); break;
+    case 0:
+        ctrl_ = value;
+        t_ = (t_ & ~0x0c00) | ((value & 3) << 10);
+        if (scroll_glitch_2000_ && rendering() && render_line() && dot == 257)
+            v_ = (v_ & ~0x0400) | ((prev_bus & 1) << 10);
+        break;
     case 1:
         if (scanline < 240 && ((value ^ pending_mask_) & 0xe1)) {
             for (int px : {dot - 3, dot - 2}) {
@@ -172,6 +192,7 @@ void Ppu::write(Cartridge& cart, unsigned reg, std::uint8_t value) {
     case 4:
         if (rendering() && render_line()) oamaddr_ = (oamaddr_ + 4) & 0xfc;
         else {
+            touch_oam(oamaddr_);
             oam_[oamaddr_] = (oamaddr_ & 3) == 2 ? value & 0xe3 : value;
             ++oamaddr_;
         }
@@ -229,7 +250,9 @@ void Ppu::eval_sprite() {
         secondary_index_.fill(0xff);
     }
     if (dot & 1) {
-        oam_bus_ = oam_[4 * eval_n_ + eval_m_];
+        const unsigned addr = 4 * eval_n_ + eval_m_;
+        touch_oam(addr);
+        oam_bus_ = oam_[addr];
         return;
     }
     if (eval_done_) {
