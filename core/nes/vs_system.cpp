@@ -106,6 +106,7 @@ void VsSystem::power() {
 void VsSystem::reset() {
     protection_index_ = 0;
     chr_bank_ = coin_counter_line_ = false;
+    out1_ = true;
 }
 
 std::array<std::uint8_t, 2> VsSystem::route(const std::array<std::uint8_t, 2>& input) const {
@@ -155,8 +156,10 @@ std::optional<std::uint8_t> VsSystem::read_protection(std::uint16_t address) {
 
 void VsSystem::write(std::uint16_t address, std::uint8_t value) {
     if (!active_) return;
-    if (address == 0x4016) chr_bank_ = value & 4;
-    else if ((address & 0xe020) == 0x4020) coin_counter_line_ = value & 1;
+    if (address == 0x4016) {
+        out1_ = (value & 2) != 0;
+        chr_bank_ = value & 4;
+    } else if ((address & 0xe020) == 0x4020) coin_counter_line_ = value & 1;
 }
 
 }

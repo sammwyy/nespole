@@ -123,6 +123,12 @@ void StateArchive::payload(Nes& n, Layout layout) {
         field(n.pal_subcycle_);
         valid &= n.pal_subcycle_ < 5;
     }
+    if (n.dual_.sub && layout >= Layout::VsSystem) {
+        fields(n.vs_.out1_, n.dual_.owned_wram, n.dual_.external_irq, n.dual_.wram_access,
+               n.dual_.sub->vs_.out1_, n.dual_.sub->dual_.external_irq, n.dual_.sub->dual_.wram_access);
+        payload(*n.dual_.sub, layout);
+        if (!output && valid) n.stitch_dual_framebuffer();
+    }
 }
 
 bool StateArchive::bounds(const Nes& n) {

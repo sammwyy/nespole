@@ -223,8 +223,8 @@ void test_vs_controls() {
         auto image = vs_rom(dual);
         image.bytes[6] = 0x30;
         image.bytes[7] |= 0x60;
-        require(!system.load_rom(image.bytes, error) && error == "VS DualSystem is not supported yet" &&
-                system.dip_value() == 0xa7, "DualSystem fails before mapper setup and preserves the current machine");
+        require(!system.load_rom(image.bytes, error) && error.find("DualSystem") != std::string::npos &&
+                system.dip_value() == 0xa7, "Truncated DualSystem fails before mapper setup and preserves the current machine");
     }
 }
 
@@ -1523,6 +1523,59 @@ void test_hardware_quirks() {
     MapperBusTestAccess::write(decay, 0x2003, 0x00);
     require(MapperBusTestAccess::read(decay, 0x2004) == 0xff, "Unrefreshed OAM row decays to $FF after forced blanking");
 }
+
+void test_vs_dualsystem() {
+    using namespace nespole;
+    using namespace nespole::nes;
+    // Build a valid 64 KiB PRG + 32 KiB CHR NES 2.0 Mapper 99 VS DualSystem (hardware 5) image.
+    std::vector<std::uint8_t> rom(16 + 0x10000 + 0x8000, 0);
+    rom[0] = 'N'; rom[1] = 'E'; rom[2] = 'S'; rom[3] = 0x1a;
+    rom[4] = 4; // 64 KiB PRG (32K Main + 32K Sub)
+    rom[5] = 4; // 32 KiB CHR (16K Main + 16K Sub)
+    rom[6] = 0x30;
+    rom[7] = 0x69; // Mapper 99, NES 2.0, VsSystem
+    rom[13] = 0x50; // vs_hardware_type = 5 (VS DualSystem normal)
+
+    // Main CPU program at $8000 (offset 16):
+    //   LDA #$42; STA $6000 (write shared WRAM while OUT1=1)
+    //   LDA #$00; STA $4016 (clear OUT1 -> hand shared WRAM to Sub & assert Sub IRQ)
+    //   JMP $800A (spin)
+    const std::uint8_t main_prog[]{0xa9, 0x42, 0x8d, 0x00, 0x60, 0xa9, 0x00, 0x8d, 0x16, 0x40, 0x4c, 0x0a, 0x80};
+    std::copy_n(main_prog, sizeof(main_prog), rom.begin() + 16);
+    rom[16 + 0x7ffc] = 0x00; rom[16 + 0x7ffd] = 0x80; // Main RESET = $8000
+
+    // Sub CPU program at $8000 (offset 16 + 0x8000):
+    //   CLI; JMP $8001 (spin waiting for Main's OUT1=0 IRQ)
+    // Sub IRQ at $8020: if $6000 == $42, write $43 to shared WRAM; RTI
+    const std::uint8_t sub_prog[]{0x58, 0x4c, 0x01, 0x80};
+    const std::uint8_t sub_irq[]{
+        0xad, 0x00, 0x60,       // LDA $6000
+        0xc9, 0x42,             // CMP #$42
+        0xd0, 0x05,             // BNE +5
+        0xa9, 0x43,             // LDA #$43
+        0x8d, 0x00, 0x60,       // STA $6000
+        0x40,                   // RTI
+    };
+    std::copy_n(sub_prog, sizeof(sub_prog), rom.begin() + 16 + 0x8000);
+    std::copy_n(sub_irq, sizeof(sub_irq), rom.begin() + 16 + 0x8020);
+    rom[16 + 0xfffc] = 0x00; rom[16 + 0xfffd] = 0x80; // Sub RESET = $8000
+    rom[16 + 0xfffe] = 0x20; rom[16 + 0xffff] = 0x80; // Sub IRQ = $8020
+
+    Nes nes;
+    std::string error;
+    require(nes.load_rom(rom, error) && error.empty(), "Load VS DualSystem 64K/32K image");
+    require(nes.width() == 512 && nes.height() == 240 && nes.dip_count() == 16,
+            "VS DualSystem exposes 512x240 dual-screen framebuffer and 16 DIP switches");
+    require(nes.set_dip(0x5aa5) && nes.dip_value() == 0x5aa5, "VS DualSystem stores independent Main and Sub DIP bytes");
+    nes.run_frame();
+    // Now switch Main OUT1 back to 1 so Main can read shared WRAM $6000 modified by Sub's IRQ!
+    MapperBusTestAccess::write(nes, 0x4016, 0x02);
+    require(nes.peek(0x6000) == 0x43 && nes.framebuffer().size() == 512 * 240 * 4,
+            "VS DualSystem arbitrates shared 2 KiB WRAM and triggers cross-CPU IRQ via $4016 bit 1");
+    const auto saved = nes.save_state();
+    nes.debug_write(MemorySpace::Cpu, 0x0000, 0x99);
+    require(nes.load_state(saved, error) && nes.peek(0x6000) == 0x43, "VS DualSystem save state round-trips cleanly");
+}
 }
 
 int main() {
@@ -1669,4 +1722,5 @@ int main() {
     test_nsf_and_nsfe_playback();
     test_input_peripherals();
     test_hardware_quirks();
+    test_vs_dualsystem();
 }

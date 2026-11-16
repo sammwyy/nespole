@@ -33,13 +33,15 @@ public:
     void write(std::uint16_t address, std::uint8_t value);
     bool chr_bank() const { return chr_bank_; }
     bool coin_counter_line() const { return coin_counter_line_; }
+    bool out1() const { return out1_; }
+    unsigned hardware_type() const { return hardware_; }
 
 private:
     friend struct StateArchive;
     bool active_{}, swap_ports_{};
     unsigned ppu_type_{}, hardware_{};
     std::uint8_t dip_{}, arcade_input_{}, protection_index_{};
-    bool chr_bank_{}, coin_counter_line_{};
+    bool chr_bank_{}, coin_counter_line_{}, out1_{true};
 };
 
 }

@@ -48,9 +48,18 @@ public:
     bool load_patched_rom(std::span<const std::uint8_t> image, std::span<const std::uint8_t> original,
                           std::string& error) override;
     bool swap_cartridge(std::span<const std::uint8_t> image, std::string& error) override;
-    unsigned dip_count() const override { return vs_.active() ? 8 : cart_.dip_count(); }
-    std::uint32_t dip_value() const override { return vs_.active() ? vs_.dip_value() : cart_.dip_value(); }
-    bool set_dip(std::uint32_t value) override { return vs_.active() ? vs_.set_dip(value) : cart_.set_dip(value); }
+    unsigned dip_count() const override { return dual_.sub ? 16 : (vs_.active() ? 8 : cart_.dip_count()); }
+    std::uint32_t dip_value() const override {
+        if (dual_.sub) return vs_.dip_value() | (std::uint32_t(dual_.sub->vs_.dip_value()) << 8);
+        return vs_.active() ? vs_.dip_value() : cart_.dip_value();
+    }
+    bool set_dip(std::uint32_t value) override {
+        if (dual_.sub) {
+            if (value > 0xffff) return false;
+            return vs_.set_dip(value & 0xff) && dual_.sub->vs_.set_dip((value >> 8) & 0xff);
+        }
+        return vs_.active() ? vs_.set_dip(value) : cart_.set_dip(value);
+    }
     bool vs_chr_bank() const { return vs_.chr_bank(); }
     bool vs_coin_counter_line() const { return vs_.coin_counter_line(); }
     bool set_fds_bios(std::span<const std::uint8_t> bios, std::string& error) override;
@@ -84,12 +93,18 @@ public:
     void power() override;
     void reset() override;
     void run_frame(const InstructionHook& before_instruction = {}) override;
-    int width() const override { return Ppu::width; }
+    int width() const override { return dual_.sub ? Ppu::width * 2 : Ppu::width; }
     int height() const override { return Ppu::height; }
-    std::span<const std::uint8_t> framebuffer() const override { return ppu_.pixels; }
+    std::span<const std::uint8_t> framebuffer() const override {
+        return dual_.sub ? std::span<const std::uint8_t>(dual_.combined_pixels) : std::span<const std::uint8_t>(ppu_.pixels);
+    }
     std::span<const float> audio_samples() const override { return apu_.samples; }
     void set_input(unsigned port, std::uint16_t buttons) override;
-    void set_arcade_input(std::uint8_t mask) override { vs_.set_input(mask); cart_.set_arcade_input(mask); }
+    void set_arcade_input(std::uint8_t mask) override {
+        vs_.set_input(mask);
+        cart_.set_arcade_input(mask);
+        if (dual_.sub) dual_.sub->set_arcade_input(mask);
+    }
     ControllerBus& controllers() { return controllers_; }
     const ControllerBus& controllers() const { return controllers_; }
     void set_quirks(const NesQuirks& quirks);
@@ -146,10 +161,29 @@ private:
     void dma(std::uint16_t halted);
     std::uint8_t controller(unsigned port) const;
     void step_cpu();
-    bool irq() const { return apu_.irq() || cart_.irq(); }
+    void sync_dual_lines();
+    void stitch_dual_framebuffer();
+    bool irq() const { return apu_.irq() || cart_.irq() || dual_.external_irq; }
     bool nmi() const { return nmi_pending_; }
     void clear_nmi() { nmi_pending_ = false; }
     std::uint64_t cycles() const { return cycles_; }
+
+    struct DualState {
+        std::unique_ptr<Nes> sub;
+        std::array<std::uint8_t, 2048>* shared_wram{};
+        std::array<std::uint8_t, 2048> owned_wram{};
+        std::vector<std::uint8_t> combined_pixels;
+        bool is_sub{};
+        bool external_irq{};
+        bool wram_access{true};
+        unsigned dual_hw{};
+
+        DualState() = default;
+        DualState(const DualState& o);
+        DualState& operator=(const DualState& o);
+        DualState(DualState&& o) noexcept;
+        DualState& operator=(DualState&& o) noexcept;
+    };
 
     ConsoleModel model_;
     Cartridge cart_;
@@ -157,6 +191,7 @@ private:
     Ppu ppu_;
     Apu apu_;
     VsSystem vs_;
+    DualState dual_;
     std::array<std::uint8_t, 2048> ram_{};
     std::array<std::uint8_t, 2> input_{}, latched_input_{};
     std::array<std::uint16_t, 2> wide_input_{};

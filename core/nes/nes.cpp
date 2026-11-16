@@ -5,6 +5,64 @@
 
 namespace nespole::nes {
 
+Nes::DualState::DualState(const DualState& o)
+    : sub(o.sub ? std::make_unique<Nes>(*o.sub) : nullptr),
+      owned_wram(o.owned_wram),
+      combined_pixels(o.combined_pixels),
+      is_sub(o.is_sub),
+      external_irq(o.external_irq),
+      wram_access(o.wram_access),
+      dual_hw(o.dual_hw) {
+    if (sub) {
+        shared_wram = &owned_wram;
+        sub->dual_.shared_wram = &owned_wram;
+    }
+}
+
+Nes::DualState& Nes::DualState::operator=(const DualState& o) {
+    if (this != &o) {
+        sub = o.sub ? std::make_unique<Nes>(*o.sub) : nullptr;
+        owned_wram = o.owned_wram;
+        combined_pixels = o.combined_pixels;
+        is_sub = o.is_sub;
+        external_irq = o.external_irq;
+        wram_access = o.wram_access;
+        dual_hw = o.dual_hw;
+        shared_wram = sub ? &owned_wram : nullptr;
+        if (sub) sub->dual_.shared_wram = &owned_wram;
+    }
+    return *this;
+}
+
+Nes::DualState::DualState(DualState&& o) noexcept
+    : sub(std::move(o.sub)),
+      owned_wram(o.owned_wram),
+      combined_pixels(std::move(o.combined_pixels)),
+      is_sub(o.is_sub),
+      external_irq(o.external_irq),
+      wram_access(o.wram_access),
+      dual_hw(o.dual_hw) {
+    if (sub) {
+        shared_wram = &owned_wram;
+        sub->dual_.shared_wram = &owned_wram;
+    }
+}
+
+Nes::DualState& Nes::DualState::operator=(DualState&& o) noexcept {
+    if (this != &o) {
+        sub = std::move(o.sub);
+        owned_wram = o.owned_wram;
+        combined_pixels = std::move(o.combined_pixels);
+        is_sub = o.is_sub;
+        external_irq = o.external_irq;
+        wram_access = o.wram_access;
+        dual_hw = o.dual_hw;
+        shared_wram = sub ? &owned_wram : nullptr;
+        if (sub) sub->dual_.shared_wram = &owned_wram;
+    }
+    return *this;
+}
+
 ConsoleModel recommended_nes_model(std::span<const std::uint8_t> image, ConsoleModel fallback) {
     if (is_fds_image(image)) return ConsoleModel::Famicom;
     if (is_nsf_image(image)) {
@@ -58,6 +116,7 @@ bool Nes::swap_cartridge(std::span<const std::uint8_t> image, std::span<const st
         if (!cart_.load_fds(std::move(*disk), *fds_bios_, error)) return false;
         cpu_.set_decimal_enabled(false);
         vs_ = {};
+        dual_ = {};
         ppu_.profile_ = {};
         rom_identity_ = 14695981039346656037ull;
         for (auto byte : image) rom_identity_ = (rom_identity_ ^ byte) * 1099511628211ull;
@@ -71,6 +130,7 @@ bool Nes::swap_cartridge(std::span<const std::uint8_t> image, std::span<const st
         if (!cart_.load_nsf(std::move(*nsf), model_ == ConsoleModel::NES_PAL, error)) return false;
         cpu_.set_decimal_enabled(false);
         vs_ = {};
+        dual_ = {};
         ppu_.profile_ = {};
         rom_identity_ = 14695981039346656037ull;
         for (auto byte : image) rom_identity_ = (rom_identity_ ^ byte) * 1099511628211ull;
@@ -79,9 +139,62 @@ bool Nes::swap_cartridge(std::span<const std::uint8_t> image, std::span<const st
     const auto parsed = parse_rom_header(image);
     const auto* header = std::get_if<RomHeader>(&parsed);
     if (header && VsSystem::is_dual(*header)) {
-        error = "VS DualSystem is not supported yet";
-        return false;
+        if (header->mapper != 99 || header->prg_rom_size < 0x8000 || (header->prg_rom_size % 0x4000) != 0 ||
+            header->chr_rom_size < 0x4000 || (header->chr_rom_size % 0x2000) != 0) {
+            error = "Truncated or unsupported VS DualSystem ROM layout";
+            return false;
+        }
+        const std::size_t main_prg = header->prg_rom_size == 0xc000 ? 0x8000u : header->prg_rom_size / 2u;
+        const std::size_t sub_prg = header->prg_rom_size - main_prg;
+        const std::size_t main_chr = header->chr_rom_size / 2u;
+        const std::size_t sub_chr = header->chr_rom_size - main_chr;
+        const std::size_t off = header->prg_rom_offset();
+        if (off + header->prg_rom_size + header->chr_rom_size > image.size()) {
+            error = "Truncated or unsupported VS DualSystem ROM layout";
+            return false;
+        }
+        auto make_unit_rom = [&](std::size_t p_off, std::size_t p_sz, std::size_t c_off, std::size_t c_sz) {
+            std::vector<std::uint8_t> unit(16 + p_sz + c_sz, 0);
+            unit[0] = 'N'; unit[1] = 'E'; unit[2] = 'S'; unit[3] = 0x1a;
+            unit[4] = static_cast<std::uint8_t>(p_sz / 0x4000u);
+            unit[5] = static_cast<std::uint8_t>(c_sz / 0x2000u);
+            unit[6] = static_cast<std::uint8_t>((99u & 0x0fu) << 4) | (header->battery ? 0x02u : 0x00u) |
+                      (header->nametable_layout == NametableLayout::FourScreen ? 0x08u : 0x00u);
+            unit[7] = static_cast<std::uint8_t>((99u & 0xf0u) | 0x08u | 0x01u); // NES 2.0 + VsSystem
+            unit[13] = static_cast<std::uint8_t>(header->vs_ppu_type & 0x0fu); // VsUnisystem normal
+            unit[15] = static_cast<std::uint8_t>(header->default_expansion_device & 0x3fu);
+            std::copy_n(image.begin() + static_cast<std::ptrdiff_t>(p_off), p_sz, unit.begin() + 16);
+            std::copy_n(image.begin() + static_cast<std::ptrdiff_t>(c_off), c_sz,
+                        unit.begin() + static_cast<std::ptrdiff_t>(16 + p_sz));
+            return unit;
+        };
+        const auto main_img = make_unit_rom(off, main_prg, off + header->prg_rom_size, main_chr);
+        const auto sub_img = make_unit_rom(off + main_prg, sub_prg,
+                                           off + header->prg_rom_size + main_chr, sub_chr);
+
+        auto sub_nes = std::make_unique<Nes>(model_);
+        if (!sub_nes->load_rom(sub_img, error)) return false;
+        if (!cart_.load(main_img, error)) return false;
+        const auto main_hdr = std::get<RomHeader>(parse_rom_header(main_img));
+        cpu_.set_decimal_enabled(false);
+        vs_.configure(main_hdr);
+        ppu_.profile_ = vs_.ppu_profile();
+
+        dual_ = {};
+        dual_.sub = std::move(sub_nes);
+        dual_.dual_hw = header->vs_hardware_type;
+        dual_.owned_wram.fill(0);
+        dual_.shared_wram = &dual_.owned_wram;
+        dual_.sub->dual_.is_sub = true;
+        dual_.sub->dual_.shared_wram = &dual_.owned_wram;
+        dual_.combined_pixels.assign(Ppu::width * 2 * Ppu::height * 4, 255);
+        sync_dual_lines();
+
+        rom_identity_ = 14695981039346656037ull;
+        for (auto byte : image) rom_identity_ = (rom_identity_ ^ byte) * 1099511628211ull;
+        return true;
     }
+    dual_ = {};
     std::array<std::uint8_t, 256> datach_save{};
     const auto base_eeprom = datach_base_eeprom();
     const bool has_datach_save = !base_eeprom.empty();
@@ -200,6 +313,12 @@ void Nes::power_console() {
     cpu_.reset(*this);
     if (const auto entry = cart_.board_->power_on_entry()) cpu_.pc = *entry;
     if (const auto entry = cart_.board_->power_on_cpu(ram_)) cpu_.pc = *entry;
+    if (dual_.sub) {
+        dual_.owned_wram.fill(0);
+        dual_.sub->power();
+        sync_dual_lines();
+        stitch_dual_framebuffer();
+    }
 }
 
 void Nes::reset() {
@@ -210,11 +329,44 @@ void Nes::reset() {
     apu_.reset(cart_.board_->inhibit_frame_irq_on_power());
     dma_pending_ = nmi_line_ = nmi_pending_ = false;
     cpu_.reset(*this);
+    if (dual_.sub) {
+        dual_.sub->reset();
+        sync_dual_lines();
+    }
+}
+
+void Nes::sync_dual_lines() {
+    if (!dual_.sub) return;
+    const bool main_out1 = vs_.out1();
+    dual_.wram_access = main_out1;
+    dual_.sub->dual_.wram_access = !main_out1;
+    dual_.sub->dual_.external_irq = !main_out1;
+    dual_.external_irq = (dual_.dual_hw == 5) && !dual_.sub->vs_.out1();
+}
+
+void Nes::stitch_dual_framebuffer() {
+    if (!dual_.sub) return;
+    dual_.combined_pixels.resize(Ppu::width * 2 * Ppu::height * 4);
+    constexpr std::size_t row_bytes = Ppu::width * 4;
+    for (int y = 0; y < Ppu::height; ++y) {
+        auto* dst = dual_.combined_pixels.data() + static_cast<std::size_t>(y) * row_bytes * 2;
+        const auto* left = ppu_.pixels.data() + static_cast<std::size_t>(y) * row_bytes;
+        const auto* right = dual_.sub->ppu_.pixels.data() + static_cast<std::size_t>(y) * row_bytes;
+        std::copy_n(left, row_bytes, dst);
+        std::copy_n(right, row_bytes, dst + row_bytes);
+    }
 }
 
 void Nes::step_cpu() {
     if (cart_.board_->take_reset_request()) reset();
     else cpu_.step(*this);
+    if (dual_.sub) {
+        sync_dual_lines();
+        while (dual_.sub->cycles_ < cycles_) {
+            dual_.sub->step_cpu();
+            sync_dual_lines();
+        }
+    }
 }
 
 void Nes::set_cheats(std::span<const CheatRule> cheats) {
@@ -226,6 +378,7 @@ void Nes::set_cheats(std::span<const CheatRule> cheats) {
 
 void Nes::run_frame(const InstructionHook& before_instruction) {
     apu_.samples.clear();
+    if (dual_.sub) dual_.sub->apu_.samples.clear();
     if (!cart_.loaded()) return;
     const auto apply_ram_cheats = [&] {
         for (const auto& rule : cheats_) {
@@ -242,6 +395,12 @@ void Nes::run_frame(const InstructionHook& before_instruction) {
     while (ppu_.frames == frame) {
         if (before_instruction && !before_instruction(debug_state())) break;
         step_cpu();
+    }
+    if (dual_.sub) {
+        stitch_dual_framebuffer();
+        const auto& sub_s = dual_.sub->apu_.samples;
+        const std::size_t n = std::min(apu_.samples.size(), sub_s.size());
+        for (std::size_t i = 0; i < n; ++i) apu_.samples[i] = 0.5f * (apu_.samples[i] + sub_s[i]);
     }
     apply_ram_cheats();
 }
@@ -323,6 +482,7 @@ void Nes::set_input(unsigned port, std::uint16_t buttons) {
         input_[port] = static_cast<std::uint8_t>(buttons);
         wide_input_[port] = buttons;
     } else if (port < 4) {
+        if (dual_.sub) dual_.sub->set_input(port - 2, buttons);
         controllers_.set_extra_pad(port - 2, buttons);
     }
 }
@@ -352,6 +512,9 @@ std::uint8_t Nes::peek(std::uint32_t a) const {
     if (a == 0x4016 || a == 0x4017) return controller(a - 0x4016);
     if (vs_.active()) {
         if (const auto value = vs_.peek_protection(a)) return *value;
+    }
+    if (dual_.shared_wram && a >= 0x6000 && a < 0x8000) {
+        return dual_.wram_access ? (*dual_.shared_wram)[a & 0x7ff] : cart_.cpu_open_bus(data_bus_);
     }
     auto value = cart_.peek_cpu(a).resolve(cart_.cpu_open_bus(data_bus_));
     if (!cheats_.empty()) {
@@ -428,6 +591,9 @@ std::uint8_t Nes::bus_read(std::uint16_t a, BusSource source, std::uint16_t halt
         if (a == 0x2002) cart_.ppu_status_read(data_bus_);
         if (!extended_ppu && ppu_.scanline == ppu_.vblank_line() && ppu_.dot <= 3 && (a & 7) == 2)
             nmi_pending_ = false;
+    } else if (dual_.shared_wram && a >= 0x6000 && a < 0x8000) {
+        cart_data = dual_.wram_access ? CpuBusValue{(*dual_.shared_wram)[a & 0x7ff], 0xff} : CpuBusValue{};
+        data_bus_ = cart_data.resolve(cart_.cpu_open_bus(data_bus_));
     } else if (a >= 0x4020 || cart_.overrides_apu_test(a)) {
         const auto protection = vs_.active() ? vs_.read_protection(a) : std::nullopt;
         cart_data = protection ? CpuBusValue{*protection, 0xff} : cart_.read_cpu(a, data_bus_);
@@ -489,8 +655,15 @@ void Nes::bus_write(std::uint16_t a, std::uint8_t value) {
         strobe_ = value & 1;
         if (!strobe_) strobed_ = false;
     } else if (a <= 0x4017) apu_.write(a, value, cycles_);
-    if (vs_.active()) vs_.write(a, value);
-    cart_.write_cpu(a, value, cycles_);
+    if (vs_.active()) {
+        vs_.write(a, value);
+        if (dual_.sub) sync_dual_lines();
+    }
+    if (dual_.shared_wram && a >= 0x6000 && a < 0x8000) {
+        if (dual_.wram_access) (*dual_.shared_wram)[a & 0x7ff] = value;
+    } else {
+        cart_.write_cpu(a, value, cycles_);
+    }
     apu_.cancel_implicit_dma();
     finish_cycle(a, CpuBusWrite{a, value});
 }
