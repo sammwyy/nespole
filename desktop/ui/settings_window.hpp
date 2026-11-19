@@ -10,19 +10,25 @@
 #include <wx/notebook.h>
 #include <wx/panel.h>
 #include <wx/slider.h>
+#include <wx/spinctrl.h>
 #include <wx/textctrl.h>
 
 #include <array>
 #include <functional>
+#include <string_view>
 
 namespace nespole::desktop {
 
 enum class SettingsCategory : int {
     Render = 0,
-    Audio = 1,
-    Input = 2,
-    Directories = 3,
+    Input = 1,
+    Audio = 2,
+    Emulation = 3,
+    Directories = 4,
+    Interface = 5,
 };
+
+SettingsCategory parse_settings_category(std::string_view name);
 
 class SettingsWindow final : public wxFrame {
 public:
@@ -35,9 +41,13 @@ public:
 
 private:
     wxPanel* build_render_page(wxWindow* parent);
-    wxPanel* build_audio_page(wxWindow* parent);
     wxPanel* build_input_page(wxWindow* parent);
+    wxPanel* build_audio_page(wxWindow* parent);
+    wxPanel* build_emulation_page(wxWindow* parent);
     wxPanel* build_directories_page(wxWindow* parent);
+    wxPanel* build_interface_page(wxWindow* parent);
+
+    void refresh_input_buttons();
     void refresh_directories_list();
     void notify_changed(bool rescan = false);
     int prompt_key_capture(const wxString& action_name, int current_key);
@@ -47,21 +57,54 @@ private:
     bool syncing_{};
 
     wxNotebook* tabs_{};
-    wxChoice* ch_scale_{};
+
+    // Video controls
     wxCheckBox* cb_aspect_{};
     wxCheckBox* cb_integer_{};
+    wxCheckBox* cb_crop_{};
     wxCheckBox* cb_smooth_{};
+    wxChoice* ch_scale_{};
     wxCheckBox* cb_bg_layer_{};
     wxCheckBox* cb_spr_layer_{};
-    wxCheckBox* cb_pause_blur_{};
+    wxCheckBox* cb_hud_{};
+    wxCheckBox* cb_statusbar_{};
 
+    // Input controls
+    wxChoice* ch_input_profile_{};
+    wxPanel* input_grid_panel_{};
+    wxCheckBox* cb_joystick_{};
+    wxButton* btn_hk_pause_{};
+    wxButton* btn_hk_ff_{};
+    wxButton* btn_hk_save_{};
+    wxButton* btn_hk_load_{};
+    wxButton* btn_hk_reset_{};
+
+    // Audio controls
     wxCheckBox* cb_mute_{};
     wxSlider* sl_volume_{};
     std::array<wxCheckBox*, 5> cb_nes_ch_{};
+    std::array<wxCheckBox*, 8> cb_snes_ch_{};
 
-    std::array<std::array<wxButton*, 8>, 2> btn_keys_{};
+    // Emulation controls
+    wxChoice* ch_console_{};
+    wxSlider* sl_speed_{};
+    wxSlider* sl_turbo_{};
+    wxSpinCtrl* sp_slot_{};
+    wxCheckBox* cb_pause_blur_{};
+    wxCheckBox* cb_dmc_dup_{};
+    wxCheckBox* cb_oam_decay_{};
+    wxCheckBox* cb_ppu_2000_glitch_{};
+    wxChoice* ch_ram_init_{};
+
+    // Paths & BIOS controls
     wxListBox* lb_folders_{};
     wxTextCtrl* txt_bios_{};
+
+    // Library controls
+    wxChoice* ch_gallery_mode_{};
+    wxChoice* ch_card_zoom_{};
+    wxCheckBox* cb_online_covers_{};
+    wxCheckBox* cb_updates_{};
 };
 
 }

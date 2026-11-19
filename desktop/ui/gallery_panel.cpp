@@ -2,15 +2,36 @@
 #include "ui/wx_helpers.hpp"
 
 #include <wx/dcbuffer.h>
+#include <wx/dcmemory.h>
 #include <wx/menu.h>
 #include <wx/settings.h>
 #include <wx/sizer.h>
+#include <wx/statbox.h>
 
 #include <algorithm>
 #include <cmath>
 
 namespace nespole::desktop {
 namespace {
+
+wxBitmap make_placeholder_cover(int w, int h, const wxString& badge) {
+    wxBitmap bmp(w, h, 24);
+    wxMemoryDC dc(bmp);
+    const wxColour bg = wxSystemSettings::GetColour(wxSYS_COLOUR_BTNFACE);
+    const wxColour border = wxSystemSettings::GetColour(wxSYS_COLOUR_BTNSHADOW);
+    const wxColour fg = wxSystemSettings::GetColour(wxSYS_COLOUR_BTNTEXT);
+    dc.SetBrush(wxBrush(bg));
+    dc.SetPen(wxPen(border));
+    dc.DrawRectangle(0, 0, w, h);
+    auto font = dc.GetFont();
+    font.SetWeight(wxFONTWEIGHT_BOLD);
+    dc.SetFont(font);
+    dc.SetTextForeground(fg);
+    const auto ext = dc.GetTextExtent(badge);
+    dc.DrawText(badge, (w - ext.x) / 2, (h - ext.y) / 2);
+    dc.SelectObject(wxNullBitmap);
+    return bmp;
+}
 
 wxBitmap scale_cover_fit(const wxBitmap& src, int max_w, int max_h) {
     if (!src.IsOk() || src.GetWidth() <= 0 || src.GetHeight() <= 0) return wxBitmap();
@@ -25,36 +46,101 @@ wxBitmap scale_cover_fit(const wxBitmap& src, int max_w, int max_h) {
 
 class GalleryGridCanvas final : public wxScrolledWindow {
 public:
-    GalleryGridCanvas(wxWindow* parent, GalleryPanel& owner)
-        : wxScrolledWindow(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxFULL_REPAINT_ON_RESIZE | wxBORDER_THEME),
+    explicit GalleryGridCanvas(wxWindow* parent, GalleryPanel& owner)
+        : wxScrolledWindow(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                           wxVSCROLL | wxFULL_REPAINT_ON_RESIZE | wxWANTS_CHARS | wxBORDER_THEME),
           owner_(owner) {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
         SetScrollRate(0, 24);
+
         Bind(wxEVT_PAINT, &GalleryGridCanvas::OnPaint, this);
         Bind(wxEVT_SIZE, [this](wxSizeEvent& ev) { update_virtual_height(); ev.Skip(); });
+        Bind(wxEVT_LEFT_DOWN, &GalleryGridCanvas::OnLeftDown, this);
         Bind(wxEVT_LEFT_DCLICK, &GalleryGridCanvas::OnLeftDClick, this);
+        Bind(wxEVT_RIGHT_UP, &GalleryGridCanvas::OnRightUp, this);
+        Bind(wxEVT_KEY_DOWN, &GalleryGridCanvas::OnKeyDown, this);
     }
 
     void update_virtual_height() {
-        const int cols = std::max(1, (GetClientSize().x - 16) / 168);
-        const int rows = (static_cast<int>(owner_.filtered_indices().size()) + cols - 1) / cols;
-        SetVirtualSize(GetClientSize().x, rows * 210 + 24);
+        const auto m = metrics();
+        const int count = static_cast<int>(owner_.filtered_indices().size());
+        const int rows = count == 0 ? 1 : (count + m.cols - 1) / m.cols;
+        const int total_h = m.pad * 2 + rows * (m.card_h + m.gap);
+        SetVirtualSize(GetClientSize().x, std::max(total_h, GetClientSize().y));
         Refresh(false);
     }
 
 private:
-    void OnLeftDClick(wxMouseEvent& ev) {
+    struct GridMetrics {
+        int card_w{156}, card_h{204}, gap{12}, pad{12}, cols{1};
+    };
+
+    GridMetrics metrics() const {
+        GridMetrics m;
+        if (owner_.card_zoom() == 0) { m.card_w = 128; m.card_h = 172; }
+        else if (owner_.card_zoom() == 2) { m.card_w = 192; m.card_h = 248; }
+        const int avail = std::max(1, GetClientSize().x - m.pad * 2 + m.gap);
+        m.cols = std::max(1, avail / (m.card_w + m.gap));
+        return m;
+    }
+
+    wxRect card_rect(int index, const GridMetrics& m) const {
+        return {
+            m.pad + (index % m.cols) * (m.card_w + m.gap),
+            m.pad + (index / m.cols) * (m.card_h + m.gap),
+            m.card_w,
+            m.card_h
+        };
+    }
+
+    int hit_test(const wxPoint& pt) const {
         int ux{}, uy{};
-        CalcUnscrolledPosition(ev.GetX(), ev.GetY(), &ux, &uy);
-        const int cols = std::max(1, (GetClientSize().x - 16) / 168);
-        const auto& filt = owner_.filtered_indices();
-        for (std::size_t i = 0; i < filt.size(); ++i) {
-            const wxRect r(14 + static_cast<int>(i % cols) * 168, 14 + static_cast<int>(i / cols) * 210, 152, 194);
-            if (r.Contains(ux, uy)) {
-                owner_.activate_filtered_index(i);
-                return;
-            }
+        CalcUnscrolledPosition(pt.x, pt.y, &ux, &uy);
+        const auto m = metrics();
+        const int count = static_cast<int>(owner_.filtered_indices().size());
+        for (int i = 0; i < count; ++i) {
+            if (card_rect(i, m).Contains(ux, uy)) return i;
         }
+        return -1;
+    }
+
+    void OnLeftDown(wxMouseEvent& ev) {
+        SetFocus();
+        const int idx = hit_test(ev.GetPosition());
+        if (idx >= 0) owner_.select_filtered_index(static_cast<std::size_t>(idx));
+    }
+
+    void OnLeftDClick(wxMouseEvent& ev) {
+        const int idx = hit_test(ev.GetPosition());
+        if (idx >= 0) owner_.activate_filtered_index(static_cast<std::size_t>(idx));
+    }
+
+    void OnRightUp(wxMouseEvent& ev) {
+        const int idx = hit_test(ev.GetPosition());
+        if (idx >= 0) {
+            owner_.select_filtered_index(static_cast<std::size_t>(idx));
+            owner_.show_context_menu_for(static_cast<std::size_t>(idx),
+                                         owner_.ScreenToClient(ClientToScreen(ev.GetPosition())));
+        }
+    }
+
+    void OnKeyDown(wxKeyEvent& ev) {
+        const auto& filt = owner_.filtered_indices();
+        if (filt.empty()) { ev.Skip(); return; }
+        int cur = owner_.selected_filtered_index() ? static_cast<int>(*owner_.selected_filtered_index()) : 0;
+        const auto m = metrics();
+        switch (ev.GetKeyCode()) {
+        case WXK_RETURN:
+        case WXK_NUMPAD_ENTER:
+            owner_.activate_filtered_index(static_cast<std::size_t>(cur));
+            return;
+        case WXK_LEFT: cur = std::max(0, cur - 1); break;
+        case WXK_RIGHT: cur = std::min(static_cast<int>(filt.size()) - 1, cur + 1); break;
+        case WXK_UP: cur = std::max(0, cur - m.cols); break;
+        case WXK_DOWN: cur = std::min(static_cast<int>(filt.size()) - 1, cur + m.cols); break;
+        default: ev.Skip(); return;
+        }
+        owner_.select_filtered_index(static_cast<std::size_t>(cur));
     }
 
     void OnPaint(wxPaintEvent&) {
@@ -63,31 +149,67 @@ private:
         const auto sz = GetClientSize();
         int vx{}, vy{};
         CalcUnscrolledPosition(0, 0, &vx, &vy);
-        dc.SetBrush(wxBrush(wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOW)));
+
+        const wxColour win_bg = wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOW);
+        const wxColour face_bg = wxSystemSettings::GetColour(wxSYS_COLOUR_BTNFACE);
+        const wxColour border_col = wxSystemSettings::GetColour(wxSYS_COLOUR_BTNSHADOW);
+        const wxColour sel_bg = wxSystemSettings::GetColour(wxSYS_COLOUR_HIGHLIGHT);
+        const wxColour sel_fg = wxSystemSettings::GetColour(wxSYS_COLOUR_HIGHLIGHTTEXT);
+        const wxColour txt_fg = wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOWTEXT);
+
+        dc.SetBrush(wxBrush(win_bg));
         dc.SetPen(*wxTRANSPARENT_PEN);
         dc.DrawRectangle(vx, vy, sz.x, sz.y);
 
-        const int cols = std::max(1, (sz.x - 16) / 168);
         const auto& filt = owner_.filtered_indices();
+        if (filt.empty()) {
+            dc.SetTextForeground(txt_fg);
+            const wxString msg = "No cartridges in view. Use 'Open ROM...' or 'Add Folder...' above.";
+            const auto ext = dc.GetTextExtent(msg);
+            dc.DrawText(msg, (sz.x - ext.x) / 2, vy + (sz.y - ext.y) / 2);
+            return;
+        }
+
+        const auto m = metrics();
         const auto& games = owner_.games();
+        const auto sel = owner_.selected_filtered_index();
+
         for (std::size_t i = 0; i < filt.size(); ++i) {
-            const wxRect r(14 + static_cast<int>(i % cols) * 168, 14 + static_cast<int>(i / cols) * 210, 152, 194);
+            const wxRect r = card_rect(static_cast<int>(i), m);
             if (r.GetBottom() < vy || r.y > vy + sz.y) continue;
+
+            const bool is_sel = sel && *sel == i;
             const auto& g = games[filt[i]];
-            dc.SetBrush(wxBrush(wxSystemSettings::GetColour(wxSYS_COLOUR_BTNFACE)));
-            dc.SetPen(wxPen(wxSystemSettings::GetColour(wxSYS_COLOUR_BTNSHADOW)));
-            dc.DrawRectangle(r.x, r.y, r.width, r.height - 28);
+            dc.SetBrush(wxBrush(is_sel ? sel_bg : face_bg));
+            dc.SetPen(wxPen(is_sel ? sel_bg : border_col));
+            dc.DrawRectangle(r);
+
+            const wxRect art_box(r.x + 6, r.y + 6, r.width - 12, r.height - 46);
+            dc.SetBrush(wxBrush(win_bg));
+            dc.SetPen(wxPen(border_col));
+            dc.DrawRectangle(art_box);
+
             if (const auto* cov = owner_.cover_for(g.rom_id); cov && cov->IsOk()) {
-                const auto scaled = scale_cover_fit(*cov, r.width - 8, r.height - 36);
+                const wxBitmap scaled = scale_cover_fit(*cov, art_box.width - 4, art_box.height - 4);
                 if (scaled.IsOk()) {
-                    dc.DrawBitmap(scaled, r.x + (r.width - scaled.GetWidth()) / 2,
-                                  r.y + (r.height - 28 - scaled.GetHeight()) / 2, false);
+                    dc.DrawBitmap(scaled,
+                                  art_box.x + (art_box.width - scaled.GetWidth()) / 2,
+                                  art_box.y + (art_box.height - scaled.GetHeight()) / 2, false);
                 }
+            } else {
+                const auto badge = nespole::gui::console_badge(g.cover_system);
+                dc.SetTextForeground(txt_fg);
+                const wxString bstr = wx_utf8(badge.label);
+                const auto bext = dc.GetTextExtent(bstr);
+                dc.DrawText(bstr, art_box.x + (art_box.width - bext.x) / 2,
+                            art_box.y + (art_box.height - bext.y) / 2);
             }
-            dc.SetTextForeground(wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOWTEXT));
-            wxString title = wx_utf8(g.title);
-            if (title.length() > 18) title = title.Left(16) + "...";
-            dc.DrawText(title, r.x + 4, r.GetBottom() - 22);
+
+            dc.SetClippingRegion(r.x + 6, art_box.GetBottom() + 4, r.width - 12, 34);
+            dc.SetTextForeground(is_sel ? sel_fg : txt_fg);
+            const wxString title = (g.favorite ? "* " : "") + wx_utf8(g.title);
+            dc.DrawText(title, r.x + 6, art_box.GetBottom() + 6);
+            dc.DestroyClippingRegion();
         }
     }
 
@@ -100,16 +222,21 @@ GalleryPanel::GalleryPanel(wxWindow* parent, nespole::gui::CoverLoader& cover_lo
       callbacks_(std::move(callbacks)) {
     auto* root = new wxBoxSizer(wxVERTICAL);
 
+    // Top native filter & action bar
     auto* top_bar = new wxBoxSizer(wxHORIZONTAL);
+    auto* open_btn = new wxButton(this, wxID_OPEN, "Open ROM...");
+    auto* folder_btn = new wxButton(this, wxID_ADD, "Add Folder...");
     search_box_ = new wxSearchCtrl(this, wxID_ANY, wxEmptyString, wxDefaultPosition, {220, -1}, wxTE_PROCESS_ENTER);
-    search_box_->SetDescriptiveText("Filter cartridges...");
+    search_box_->SetDescriptiveText("Filter by title, file, or mapper...");
     search_box_->ShowCancelButton(true);
 
     wxArrayString systems;
     systems.Add("All Systems");
     systems.Add("Favorites");
     systems.Add("NES");
+    systems.Add("Famicom");
     systems.Add("FDS");
+    systems.Add("SNES");
     console_filter_ = new wxChoice(this, wxID_ANY, wxDefaultPosition, wxDefaultSize, systems);
     console_filter_->SetSelection(0);
 
@@ -121,58 +248,147 @@ GalleryPanel::GalleryPanel(wxWindow* parent, nespole::gui::CoverLoader& cover_lo
 
     summary_label_ = new wxStaticText(this, wxID_ANY, "0 cartridges");
 
-    top_bar->Add(search_box_, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
+    top_bar->Add(open_btn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
+    top_bar->Add(folder_btn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
+    top_bar->Add(search_box_, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     top_bar->Add(new wxStaticText(this, wxID_ANY, "System:"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
-    top_bar->Add(console_filter_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
+    top_bar->Add(console_filter_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
     top_bar->Add(new wxStaticText(this, wxID_ANY, "View:"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
     top_bar->Add(view_choice_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
     top_bar->Add(summary_label_, 0, wxALIGN_CENTER_VERTICAL);
 
-    browser_book_ = new wxSimplebook(this, wxID_ANY);
+    // Master-detail splitter: Left = Table/Grid browser, Right = Cartridge Inspector
+    splitter_ = new wxSplitterWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                     wxSP_LIVE_UPDATE | wxSP_3DSASH);
+    splitter_->SetMinimumPaneSize(220);
+    splitter_->SetSashGravity(1.0);
+
+    browser_book_ = new wxSimplebook(splitter_, wxID_ANY);
+
     list_view_ = new wxListView(browser_book_, wxID_ANY, wxDefaultPosition, wxDefaultSize,
                                 wxLC_REPORT | wxLC_SINGLE_SEL | wxLC_HRULES);
     list_view_->AppendColumn("Fav", wxLIST_FORMAT_CENTER, 42);
-    list_view_->AppendColumn("Title", wxLIST_FORMAT_LEFT, 260);
-    list_view_->AppendColumn("System", wxLIST_FORMAT_LEFT, 80);
+    list_view_->AppendColumn("Title", wxLIST_FORMAT_LEFT, 250);
+    list_view_->AppendColumn("System", wxLIST_FORMAT_LEFT, 85);
     list_view_->AppendColumn("Hardware / Mapper", wxLIST_FORMAT_LEFT, 190);
     list_view_->AppendColumn("Size", wxLIST_FORMAT_RIGHT, 80);
     list_view_->AppendColumn("Play Time", wxLIST_FORMAT_LEFT, 95);
     list_view_->AppendColumn("File", wxLIST_FORMAT_LEFT, 220);
 
     grid_canvas_ = new GalleryGridCanvas(browser_book_, *this);
+
     browser_book_->AddPage(list_view_, "Table");
     browser_book_->AddPage(grid_canvas_, "Covers");
 
+    // Right Inspector Panel
+    inspector_panel_ = new wxPanel(splitter_, wxID_ANY);
+    auto* insp_sizer = new wxBoxSizer(wxVERTICAL);
+    auto* insp_box = new wxStaticBoxSizer(wxVERTICAL, inspector_panel_, "Cartridge Inspector");
+
+    insp_cover_ = new wxStaticBitmap(inspector_panel_, wxID_ANY, make_placeholder_cover(190, 150, "No Selection"));
+    insp_title_ = new wxStaticText(inspector_panel_, wxID_ANY, "Select a cartridge", wxDefaultPosition, {230, -1});
+    auto tfont = insp_title_->GetFont();
+    tfont.SetWeight(wxFONTWEIGHT_BOLD);
+    insp_title_->SetFont(tfont);
+
+    insp_meta_ = new wxStaticText(inspector_panel_, wxID_ANY, "Double-click any row to start playing,\nor select a row to inspect details.");
+    insp_path_ = new wxStaticText(inspector_panel_, wxID_ANY, "", wxDefaultPosition, {230, -1}, wxST_ELLIPSIZE_MIDDLE);
+
+    btn_play_ = new wxButton(inspector_panel_, wxID_ANY, "Play Cartridge");
+    btn_fav_ = new wxButton(inspector_panel_, wxID_ANY, "Toggle Favorite");
+    btn_cheats_ = new wxButton(inspector_panel_, wxID_ANY, "Cheats && Notes...");
+    btn_mods_ = new wxButton(inspector_panel_, wxID_ANY, "Patches / Mods...");
+    btn_extract_ = new wxButton(inspector_panel_, wxID_ANY, "Disassemble && Extract...");
+
+    insp_box->Add(insp_cover_, 0, wxALIGN_CENTER_HORIZONTAL | wxALL, 8);
+    insp_box->Add(insp_title_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    insp_box->Add(insp_meta_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    insp_box->Add(insp_path_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    insp_box->Add(btn_play_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    insp_box->Add(btn_fav_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 4);
+    insp_box->Add(btn_cheats_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 4);
+    insp_box->Add(btn_mods_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 4);
+    insp_box->Add(btn_extract_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    insp_box->AddStretchSpacer(1);
+
+    insp_sizer->Add(insp_box, 1, wxEXPAND | wxLEFT, 6);
+    inspector_panel_->SetSizer(insp_sizer);
+
+    splitter_->SplitVertically(browser_book_, inspector_panel_, -275);
+
     root->Add(top_bar, 0, wxEXPAND | wxALL, 8);
-    root->Add(browser_book_, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    root->Add(splitter_, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
     SetSizer(root);
 
+    // Event bindings
+    open_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        if (callbacks_.on_open_file_dialog) callbacks_.on_open_file_dialog();
+    });
+    folder_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        if (callbacks_.on_add_folder_dialog) callbacks_.on_add_folder_dialog();
+    });
     search_box_->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { apply_filter(); });
-    search_box_->Bind(wxEVT_SEARCHCTRL_CANCEL_BTN, [this](wxCommandEvent&) { search_box_->Clear(); apply_filter(); });
+    search_box_->Bind(wxEVT_SEARCHCTRL_CANCEL_BTN, [this](wxCommandEvent&) {
+        search_box_->Clear();
+        apply_filter();
+    });
     console_filter_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) { apply_filter(); });
     view_choice_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
         const auto next = view_choice_->GetSelection() == 0 ? GalleryViewMode::ListView : GalleryViewMode::GridCards;
         set_view_mode(next);
         if (callbacks_.on_view_mode_changed) callbacks_.on_view_mode_changed(next);
     });
+
+    list_view_->Bind(wxEVT_LIST_ITEM_SELECTED, [this](wxListEvent& ev) {
+        const long idx = ev.GetIndex();
+        if (idx >= 0) select_filtered_index(static_cast<std::size_t>(idx));
+    });
     list_view_->Bind(wxEVT_LIST_ITEM_ACTIVATED, [this](wxListEvent& ev) {
-        if (ev.GetIndex() >= 0) activate_filtered_index(static_cast<std::size_t>(ev.GetIndex()));
+        const long idx = ev.GetIndex();
+        if (idx >= 0) activate_filtered_index(static_cast<std::size_t>(idx));
     });
     list_view_->Bind(wxEVT_LIST_ITEM_RIGHT_CLICK, [this](wxListEvent& ev) {
         const long idx = ev.GetIndex();
-        if (idx < 0 || static_cast<std::size_t>(idx) >= filtered_indices_.size()) return;
-        const auto& g = games_[filtered_indices_[static_cast<std::size_t>(idx)]];
-        wxMenu menu;
-        menu.Append(1, "Play Cartridge");
-        menu.Append(2, g.favorite ? "Remove Favorite" : "Mark as Favorite");
-        const int cmd = GetPopupMenuSelectionFromUser(menu);
-        if (cmd == 1 && callbacks_.on_launch_rom) callbacks_.on_launch_rom(g.path);
-        else if (cmd == 2 && callbacks_.on_toggle_favorite) callbacks_.on_toggle_favorite(g);
+        if (idx >= 0) {
+            select_filtered_index(static_cast<std::size_t>(idx));
+            show_context_menu_for(static_cast<std::size_t>(idx),
+                                  ScreenToClient(list_view_->ClientToScreen(ev.GetPoint())));
+        }
     });
+    list_view_->Bind(wxEVT_LIST_COL_CLICK, [this](wxListEvent& ev) {
+        const int col = ev.GetColumn();
+        if (col < 0) return;
+        if (sort_col_ == col) sort_asc_ = !sort_asc_;
+        else { sort_col_ = col; sort_asc_ = true; }
+        apply_filter();
+    });
+
+    btn_play_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        if (selected_filtered_) activate_filtered_index(*selected_filtered_);
+    });
+    btn_fav_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        if (selected_filtered_ && *selected_filtered_ < filtered_indices_.size() && callbacks_.on_toggle_favorite)
+            callbacks_.on_toggle_favorite(games_[filtered_indices_[*selected_filtered_]]);
+    });
+    btn_cheats_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        if (selected_filtered_ && *selected_filtered_ < filtered_indices_.size() && callbacks_.on_manage_cheats)
+            callbacks_.on_manage_cheats(games_[filtered_indices_[*selected_filtered_]]);
+    });
+    btn_mods_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        if (selected_filtered_ && *selected_filtered_ < filtered_indices_.size() && callbacks_.on_manage_mods)
+            callbacks_.on_manage_mods(games_[filtered_indices_[*selected_filtered_]]);
+    });
+    btn_extract_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        if (selected_filtered_ && *selected_filtered_ < filtered_indices_.size() && callbacks_.on_extract_rom)
+            callbacks_.on_extract_rom(games_[filtered_indices_[*selected_filtered_]]);
+    });
+
+    refresh_inspector();
 }
 
-void GalleryPanel::set_games(std::vector<LibraryGame> games, GalleryViewMode mode) {
+void GalleryPanel::set_games(std::vector<LibraryGame> games, GalleryViewMode mode, int card_zoom) {
     games_ = std::move(games);
+    card_zoom_ = std::clamp(card_zoom, 0, 2);
     set_view_mode(mode);
     apply_filter();
     request_missing_covers();
@@ -186,36 +402,101 @@ void GalleryPanel::set_view_mode(GalleryViewMode mode) {
     Layout();
 }
 
+void GalleryPanel::set_card_zoom(int zoom) {
+    card_zoom_ = std::clamp(zoom, 0, 2);
+    grid_canvas_->update_virtual_height();
+}
+
 const wxBitmap* GalleryPanel::cover_for(const std::string& key) const {
     const auto it = covers_.find(key);
     return it == covers_.end() ? nullptr : &it->second;
 }
 
 void GalleryPanel::request_missing_covers() {
-    for (const auto& g : games_) {
-        if (covers_.contains(g.rom_id) || requested_covers_[g.rom_id]) continue;
-        if (cover_loader_.request(g.rom_id, g.cover_system, g.title)) requested_covers_[g.rom_id] = true;
+    for (const auto& game : games_) {
+        if (covers_.contains(game.rom_id) || requested_covers_[game.rom_id]) continue;
+        if (cover_loader_.request(game.rom_id, game.cover_system, game.title)) {
+            requested_covers_[game.rom_id] = true;
+        }
     }
 }
 
 void GalleryPanel::poll_covers() {
-    bool any = false;
-    for (auto& res : cover_loader_.take_results()) {
+    bool any_new = false;
+    auto ready = cover_loader_.take_results();
+    for (auto& res : ready) {
         if (!res.image.rgba.empty()) {
             covers_[res.key] = bitmap_from_rgba(res.image.width, res.image.height, res.image.rgba);
-            any = true;
+            any_new = true;
         }
     }
     request_missing_covers();
-    if (any && mode_ == GalleryViewMode::GridCards) grid_canvas_->Refresh(false);
+    if (any_new) {
+        if (mode_ == GalleryViewMode::GridCards) grid_canvas_->Refresh(false);
+        refresh_inspector();
+    }
 }
 
-void GalleryPanel::activate_filtered_index(std::size_t pos) {
-    if (pos < filtered_indices_.size() && callbacks_.on_launch_rom)
-        callbacks_.on_launch_rom(games_[filtered_indices_[pos]].path);
+void GalleryPanel::select_filtered_index(std::optional<std::size_t> filtered_pos) {
+    if (filtered_pos && *filtered_pos >= filtered_indices_.size()) filtered_pos.reset();
+    selected_filtered_ = filtered_pos;
+    if (selected_filtered_) {
+        const long row = static_cast<long>(*selected_filtered_);
+        if (list_view_->GetFirstSelected() != row) {
+            list_view_->Select(row);
+            list_view_->EnsureVisible(row);
+        }
+    }
+    grid_canvas_->Refresh(false);
+    refresh_inspector();
+}
+
+void GalleryPanel::refresh_inspector() {
+    const bool has_sel = selected_filtered_ && *selected_filtered_ < filtered_indices_.size();
+    btn_play_->Enable(has_sel);
+    btn_fav_->Enable(has_sel);
+    btn_cheats_->Enable(has_sel);
+    btn_mods_->Enable(has_sel);
+    btn_extract_->Enable(has_sel);
+
+    if (!has_sel) {
+        insp_cover_->SetBitmap(make_placeholder_cover(190, 150, "No ROM Selected"));
+        insp_title_->SetLabel("No Cartridge Selected");
+        insp_meta_->SetLabel("Select a cartridge in the table\nto view hardware metadata, or\ndouble-click to launch.");
+        insp_path_->SetLabel("");
+        inspector_panel_->Layout();
+        return;
+    }
+
+    const auto& g = games_[filtered_indices_[*selected_filtered_]];
+    const auto badge = nespole::gui::console_badge(g.cover_system);
+    if (const auto* cov = cover_for(g.rom_id); cov && cov->IsOk()) {
+        insp_cover_->SetBitmap(scale_cover_fit(*cov, 190, 150));
+    } else {
+        insp_cover_->SetBitmap(make_placeholder_cover(190, 150, wx_utf8(badge.label)));
+    }
+
+    insp_title_->SetLabel((g.favorite ? "* " : "") + wx_utf8(g.title));
+    btn_fav_->SetLabel(g.favorite ? "Remove Favorite" : "Mark as Favorite");
+
+    const wxString meta = wxString::Format(
+        "System: %s\n%s\nSize: %zu KiB\nPlay Time: %s\nID: %s",
+        wx_utf8(badge.label),
+        wx_utf8(g.mapper_label),
+        std::max<std::size_t>(1, g.size_bytes / 1024),
+        wx_utf8(format_duration_short(g.play_seconds)),
+        wx_utf8(g.rom_id.substr(0, 12)));
+    insp_meta_->SetLabel(meta);
+    insp_path_->SetLabel(wx_from_path(g.path));
+    inspector_panel_->Layout();
 }
 
 void GalleryPanel::apply_filter() {
+    std::string prev_rom_id;
+    if (selected_filtered_ && *selected_filtered_ < filtered_indices_.size()) {
+        prev_rom_id = games_[filtered_indices_[*selected_filtered_]].rom_id;
+    }
+
     filtered_indices_.clear();
     const auto query_u8 = search_box_->GetValue().utf8_str();
     const std::string needle = lower_str(std::string(query_u8.data(), query_u8.length()));
@@ -224,8 +505,11 @@ void GalleryPanel::apply_filter() {
     for (std::size_t i = 0; i < games_.size(); ++i) {
         const auto& g = games_[i];
         if (sys_sel == 1 && !g.favorite) continue;
-        if (sys_sel == 2 && g.system_label != "NES") continue;
-        if (sys_sel == 3 && g.system_label != "FDS") continue;
+        if (sys_sel == 2 && g.cover_system != nespole::gui::CoverSystem::Nes) continue;
+        if (sys_sel == 3 && g.cover_system != nespole::gui::CoverSystem::Famicom) continue;
+        if (sys_sel == 4 && g.cover_system != nespole::gui::CoverSystem::Fds) continue;
+        if (sys_sel == 5 && g.cover_system != nespole::gui::CoverSystem::Snes) continue;
+
         if (!needle.empty()) {
             const auto hay = lower_str(g.title + " " + g.filename + " " + g.mapper_label);
             if (hay.find(needle) == std::string::npos) continue;
@@ -234,12 +518,41 @@ void GalleryPanel::apply_filter() {
     }
 
     std::sort(filtered_indices_.begin(), filtered_indices_.end(), [&](std::size_t a, std::size_t b) {
-        return lower_str(games_[a].title) < lower_str(games_[b].title);
+        const auto& ga = games_[a];
+        const auto& gb = games_[b];
+        int cmp = 0;
+        switch (sort_col_) {
+        case 0: cmp = (ga.favorite == gb.favorite) ? 0 : (ga.favorite ? -1 : 1); break;
+        case 2: cmp = gui::console_badge(ga.cover_system).label.compare(
+                      gui::console_badge(gb.cover_system).label); break;
+        case 3: cmp = lower_str(ga.mapper_label).compare(lower_str(gb.mapper_label)); break;
+        case 4: cmp = (ga.size_bytes == gb.size_bytes) ? 0 : (ga.size_bytes < gb.size_bytes ? -1 : 1); break;
+        case 5: cmp = (ga.play_seconds == gb.play_seconds) ? 0 : (ga.play_seconds < gb.play_seconds ? -1 : 1); break;
+        case 6: cmp = lower_str(ga.filename).compare(lower_str(gb.filename)); break;
+        default: break;
+        }
+        if (cmp == 0) {
+            if (ga.favorite != gb.favorite) return ga.favorite > gb.favorite;
+            cmp = lower_str(ga.title).compare(lower_str(gb.title));
+        }
+        return sort_asc_ ? (cmp < 0) : (cmp > 0);
     });
 
     summary_label_->SetLabel(wxString::Format("%zu / %zu ROMs", filtered_indices_.size(), games_.size()));
     rebuild_list_view();
-    if (mode_ == GalleryViewMode::GridCards) grid_canvas_->update_virtual_height();
+    grid_canvas_->update_virtual_height();
+
+    std::optional<std::size_t> next_sel;
+    if (!prev_rom_id.empty()) {
+        for (std::size_t i = 0; i < filtered_indices_.size(); ++i) {
+            if (games_[filtered_indices_[i]].rom_id == prev_rom_id) {
+                next_sel = i;
+                break;
+            }
+        }
+    }
+    if (!next_sel && !filtered_indices_.empty()) next_sel = 0;
+    select_filtered_index(next_sel);
 }
 
 void GalleryPanel::rebuild_list_view() {
@@ -247,15 +560,63 @@ void GalleryPanel::rebuild_list_view() {
     list_view_->DeleteAllItems();
     for (std::size_t row = 0; row < filtered_indices_.size(); ++row) {
         const auto& g = games_[filtered_indices_[row]];
+        const auto badge = nespole::gui::console_badge(g.cover_system);
         const long item = list_view_->InsertItem(static_cast<long>(row), g.favorite ? "*" : "");
         list_view_->SetItem(item, 1, wx_utf8(g.title));
-        list_view_->SetItem(item, 2, wx_utf8(g.system_label));
+        list_view_->SetItem(item, 2, wx_utf8(badge.label));
         list_view_->SetItem(item, 3, wx_utf8(g.mapper_label));
         list_view_->SetItem(item, 4, wxString::Format("%zu KiB", std::max<std::size_t>(1, g.size_bytes / 1024)));
         list_view_->SetItem(item, 5, wx_utf8(format_duration_short(g.play_seconds)));
         list_view_->SetItem(item, 6, wx_utf8(g.filename));
     }
     list_view_->Thaw();
+}
+
+void GalleryPanel::activate_filtered_index(std::size_t filtered_pos) {
+    if (filtered_pos >= filtered_indices_.size()) return;
+    const auto& g = games_[filtered_indices_[filtered_pos]];
+    if (callbacks_.on_launch_rom) callbacks_.on_launch_rom(g.path);
+}
+
+void GalleryPanel::show_context_menu_for(std::size_t filtered_pos, const wxPoint& pos_in_panel) {
+    if (filtered_pos >= filtered_indices_.size()) return;
+    const auto game = games_[filtered_indices_[filtered_pos]];
+
+    enum {
+        CtxPlay = 1,
+        CtxFavorite,
+        CtxCheats,
+        CtxMods,
+        CtxExtract,
+    };
+    wxMenu menu;
+    menu.Append(CtxPlay, "Play Cartridge");
+    menu.Append(CtxFavorite, game.favorite ? "Remove from Favorites" : "Mark as Favorite");
+    menu.AppendSeparator();
+    menu.Append(CtxCheats, "Cheats && Notes...");
+    menu.Append(CtxMods, "ROM Patches / Mods...");
+    menu.Append(CtxExtract, "Disassemble && Extract...");
+
+    const int cmd = GetPopupMenuSelectionFromUser(menu, pos_in_panel);
+    switch (cmd) {
+    case CtxPlay:
+        if (callbacks_.on_launch_rom) callbacks_.on_launch_rom(game.path);
+        break;
+    case CtxFavorite:
+        if (callbacks_.on_toggle_favorite) callbacks_.on_toggle_favorite(game);
+        break;
+    case CtxCheats:
+        if (callbacks_.on_manage_cheats) callbacks_.on_manage_cheats(game);
+        break;
+    case CtxMods:
+        if (callbacks_.on_manage_mods) callbacks_.on_manage_mods(game);
+        break;
+    case CtxExtract:
+        if (callbacks_.on_extract_rom) callbacks_.on_extract_rom(game);
+        break;
+    default:
+        break;
+    }
 }
 
 }

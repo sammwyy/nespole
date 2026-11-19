@@ -1,11 +1,17 @@
 #pragma once
 
+#include "tools/extractor.hpp"
+
 #include <wx/bitmap.h>
+#include <wx/colour.h>
 #include <wx/image.h>
+#include <wx/rawbmp.h>
+#include <wx/settings.h>
 #include <wx/string.h>
 
 #include <cctype>
 #include <cstdint>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <span>
@@ -42,14 +48,24 @@ inline std::string lower_str(std::string input) {
     return input;
 }
 
+inline bool is_snes_file(const std::filesystem::path& file) {
+    const auto ext = lower_str(path_utf8(file.extension()));
+    return ext == ".sfc" || ext == ".smc";
+}
+
 inline bool is_fds_file(const std::filesystem::path& file) {
     const auto ext = lower_str(path_utf8(file.extension()));
     return ext == ".fds" || ext == ".qd";
 }
 
+inline bool is_nsf_file(const std::filesystem::path& file) {
+    const auto ext = lower_str(path_utf8(file.extension()));
+    return ext == ".nsf" || ext == ".nsfe";
+}
+
 inline bool is_supported_rom(const std::filesystem::path& file) {
     const auto ext = lower_str(path_utf8(file.extension()));
-    return ext == ".nes" || is_fds_file(file) || ext == ".sfc" || ext == ".smc";
+    return ext == ".nes" || is_fds_file(file) || is_nsf_file(file) || is_snes_file(file);
 }
 
 inline std::vector<std::uint8_t> read_file_bytes(const std::filesystem::path& path, std::uintmax_t limit) {
@@ -79,12 +95,114 @@ inline wxBitmap bitmap_from_rgba(int width, int height, std::span<const std::uin
     return wxBitmap(img);
 }
 
+inline wxBitmap bitmap_from_rgba_image(const RgbaImage& img) {
+    return bitmap_from_rgba(img.width, img.height, img.rgba);
+}
+
+struct FastScalerCache {
+    wxBitmap bmp;
+    std::vector<int> x_lut;
+    int cached_src_w{};
+    int cached_dst_w{};
+    int cached_dst_h{};
+
+    void clear() {
+        bmp = wxBitmap();
+        x_lut.clear();
+        cached_src_w = cached_dst_w = cached_dst_h = 0;
+    }
+
+    const wxBitmap& blit_nearest(std::span<const std::uint8_t> rgba, int src_w, int src_y0, int src_h,
+                                 int dst_w, int dst_h) {
+        if (src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) return bmp;
+        if (!bmp.IsOk() || cached_dst_w != dst_w || cached_dst_h != dst_h) {
+            bmp = wxBitmap(dst_w, dst_h, 24);
+            cached_dst_w = dst_w;
+            cached_dst_h = dst_h;
+        }
+        if (cached_src_w != src_w || static_cast<int>(x_lut.size()) != dst_w) {
+            cached_src_w = src_w;
+            x_lut.resize(static_cast<std::size_t>(dst_w));
+            for (int x = 0; x < dst_w; ++x) {
+                x_lut[static_cast<std::size_t>(x)] = (x * src_w / dst_w) * 4;
+            }
+        }
+        wxNativePixelData data(bmp);
+        if (!data) return bmp;
+
+        wxNativePixelData::Iterator row_it(data);
+        std::ptrdiff_t bpp = 0;
+        if (dst_w > 1) {
+            auto p0 = row_it;
+            auto p1 = row_it;
+            ++p1;
+            const auto diff = &p1.Red() - &p0.Red();
+            if (diff == 3 || diff == 4) bpp = diff;
+        }
+
+        int prev_sy = -1;
+        unsigned char* prev_row_ptr = nullptr;
+        const int* lut = x_lut.data();
+        for (int dy = 0; dy < dst_h; ++dy) {
+            const int sy = src_y0 + (dy * src_h) / dst_h;
+            auto px = row_it;
+            unsigned char* cur_ptr = &px.Red();
+            if (sy == prev_sy && prev_row_ptr && bpp > 0) {
+                std::memcpy(cur_ptr, prev_row_ptr, static_cast<std::size_t>(dst_w * bpp));
+            } else {
+                const auto* src_row = rgba.data() + static_cast<std::size_t>(sy) * src_w * 4u;
+                for (int dx = 0; dx < dst_w; ++dx) {
+                    const int off = lut[dx];
+                    px.Red() = src_row[off + 0];
+                    px.Green() = src_row[off + 1];
+                    px.Blue() = src_row[off + 2];
+                    ++px;
+                }
+                prev_sy = sy;
+                prev_row_ptr = cur_ptr;
+            }
+            row_it.OffsetY(data, 1);
+        }
+        return bmp;
+    }
+
+    const wxBitmap& blit_bilinear(std::span<const std::uint8_t> rgba, int src_w, int src_y0, int src_h,
+                                  int dst_w, int dst_h) {
+        if (src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) return bmp;
+        wxImage img(src_w, src_h, false);
+        auto* rgb = img.GetData();
+        for (int y = 0; y < src_h; ++y) {
+            const auto* s = rgba.data() + static_cast<std::size_t>(src_y0 + y) * src_w * 4u;
+            auto* d = rgb + static_cast<std::size_t>(y) * src_w * 3u;
+            for (int x = 0; x < src_w; ++x) {
+                d[x * 3 + 0] = s[x * 4 + 0];
+                d[x * 3 + 1] = s[x * 4 + 1];
+                d[x * 3 + 2] = s[x * 4 + 2];
+            }
+        }
+        bmp = wxBitmap(img.Scale(dst_w, dst_h, wxIMAGE_QUALITY_BILINEAR));
+        cached_dst_w = dst_w;
+        cached_dst_h = dst_h;
+        return bmp;
+    }
+};
+
+inline wxColour argb_colour(std::uint32_t argb) {
+    return wxColour(
+        static_cast<unsigned char>((argb >> 16) & 0xffu),
+        static_cast<unsigned char>((argb >> 8) & 0xffu),
+        static_cast<unsigned char>(argb & 0xffu));
+}
+
 inline std::string format_duration_short(std::uint64_t seconds) {
     if (seconds == 0) return "Never played";
     if (seconds < 60) return std::to_string(seconds) + "s";
     const auto minutes = seconds / 60;
     if (minutes < 60) return std::to_string(minutes) + "m";
-    return std::to_string(minutes / 60) + "h " + std::to_string(minutes % 60) + "m";
+    const auto hours = minutes / 60;
+    const auto rem_min = minutes % 60;
+    return std::to_string(hours) + "h " + std::to_string(rem_min) + "m";
 }
+
 
 }

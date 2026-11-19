@@ -50,7 +50,7 @@ struct DesktopSettings {
     int ram_init_pattern{0}; // 0=Zeros, 1=Ones, 2=Stripe
 
     // UI / Gallery
-    GalleryViewMode gallery_mode{GalleryViewMode::GridCards};
+    GalleryViewMode gallery_mode{GalleryViewMode::ListView};
     bool online_covers{true};
     bool check_updates{true};
     int card_zoom{1}; // 0 = compact, 1 = standard, 2 = large
