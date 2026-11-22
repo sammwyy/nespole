@@ -222,10 +222,8 @@ GalleryPanel::GalleryPanel(wxWindow* parent, nespole::gui::CoverLoader& cover_lo
       callbacks_(std::move(callbacks)) {
     auto* root = new wxBoxSizer(wxVERTICAL);
 
-    // Top native filter & action bar
+    // Top native filter bar (actions live in the main window toolbar & File menu)
     auto* top_bar = new wxBoxSizer(wxHORIZONTAL);
-    auto* open_btn = new wxButton(this, wxID_OPEN, "Open ROM...");
-    auto* folder_btn = new wxButton(this, wxID_ADD, "Add Folder...");
     search_box_ = new wxSearchCtrl(this, wxID_ANY, wxEmptyString, wxDefaultPosition, {220, -1}, wxTE_PROCESS_ENTER);
     search_box_->SetDescriptiveText("Filter by title, file, or mapper...");
     search_box_->ShowCancelButton(true);
@@ -248,11 +246,9 @@ GalleryPanel::GalleryPanel(wxWindow* parent, nespole::gui::CoverLoader& cover_lo
 
     summary_label_ = new wxStaticText(this, wxID_ANY, "0 cartridges");
 
-    top_bar->Add(open_btn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
-    top_bar->Add(folder_btn, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
-    top_bar->Add(search_box_, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    top_bar->Add(search_box_, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
     top_bar->Add(new wxStaticText(this, wxID_ANY, "System:"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
-    top_bar->Add(console_filter_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
+    top_bar->Add(console_filter_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
     top_bar->Add(new wxStaticText(this, wxID_ANY, "View:"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
     top_bar->Add(view_choice_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
     top_bar->Add(summary_label_, 0, wxALIGN_CENTER_VERTICAL);
@@ -321,12 +317,6 @@ GalleryPanel::GalleryPanel(wxWindow* parent, nespole::gui::CoverLoader& cover_lo
     SetSizer(root);
 
     // Event bindings
-    open_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-        if (callbacks_.on_open_file_dialog) callbacks_.on_open_file_dialog();
-    });
-    folder_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
-        if (callbacks_.on_add_folder_dialog) callbacks_.on_add_folder_dialog();
-    });
     search_box_->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { apply_filter(); });
     search_box_->Bind(wxEVT_SEARCHCTRL_CANCEL_BTN, [this](wxCommandEvent&) {
         search_box_->Clear();

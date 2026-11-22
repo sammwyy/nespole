@@ -22,14 +22,20 @@ struct DesktopSettings {
 
     // Render / Video
     bool aspect_ratio{true};
+    int aspect_mode{0}; // 0 = 8:7 NTSC, 1 = 4:3 CRT, 2 = 1:1 Square, 3 = Stretch
     bool integer_scale{true};
     bool crop_overscan{false};
+    int overscan_v{0}; // 0..16 top/bottom scanlines
+    int overscan_h{0}; // 0..16 left/right columns
     bool smooth_filter{false};
     int window_scale{0}; // 0 = auto fit, 1..6 = fixed cap
     bool show_background{true};
     bool show_sprites{true};
     bool show_hud{false};
     bool show_statusbar{true};
+    bool show_toolbar{true};
+    bool hide_toolbar_in_game{false};
+    int theme_mode{0}; // 0 = System Default, 1 = Light, 2 = Dark
 
     // Audio
     bool mute{false};
@@ -44,6 +50,8 @@ struct DesktopSettings {
     int turbo_percent{400};
     int state_slot{1};
     bool pause_on_focus_loss{false};
+    bool auto_resume_state{false};
+    bool background_input{false};
     bool dmc_duplication{false};
     bool oam_decay{false};
     bool ppu_2000_glitch{false};
@@ -54,6 +62,9 @@ struct DesktopSettings {
     bool online_covers{true};
     bool check_updates{true};
     int card_zoom{1}; // 0 = compact, 1 = standard, 2 = large
+    bool remember_window_size{true};
+    int window_width{1060};
+    int window_height{700};
 
     // Input (wxKeyCode values; defaults initialized by make_default_settings())
     std::array<std::array<int, 8>, 2> nes_keys{};

@@ -96,7 +96,7 @@ SettingsWindow::SettingsWindow(wxWindow* parent, DesktopSettings& settings, Chan
     tabs_->AddPage(build_audio_page(tabs_), "Audio");
     tabs_->AddPage(build_emulation_page(tabs_), "Emulation");
     tabs_->AddPage(build_directories_page(tabs_), "Paths && BIOS");
-    tabs_->AddPage(build_interface_page(tabs_), "Library");
+    tabs_->AddPage(build_interface_page(tabs_), "Interface && Library");
 
     auto* footer = new wxBoxSizer(wxHORIZONTAL);
     auto* reset_btn = new wxButton(panel, wxID_RESET, "Restore Defaults");
@@ -160,36 +160,50 @@ wxPanel* SettingsWindow::build_render_page(wxWindow* parent) {
     auto* page = new wxPanel(parent, wxID_ANY);
     auto* sizer = new wxBoxSizer(wxVERTICAL);
 
-    auto* scaling_box = new wxStaticBoxSizer(wxVERTICAL, page, "Display && Scaling");
+    auto* scaling_box = new wxStaticBoxSizer(wxVERTICAL, page, "Display, Aspect && Overscan");
     auto* form = new wxFlexGridSizer(2, 8, 14);
     form->AddGrowableCol(1, 1);
+
+    wxArrayString aspects;
+    aspects.Add("8:7 NTSC Pixel Aspect Ratio");
+    aspects.Add("4:3 CRT TV");
+    aspects.Add("1:1 Square Pixels");
+    aspects.Add("Stretch to Fill Window");
+    ch_aspect_mode_ = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, aspects);
 
     wxArrayString scales;
     scales.Add("Fit Window (Automatic)");
     for (int s = 1; s <= 6; ++s) scales.Add(wxString::Format("%dx Native", s));
     ch_scale_ = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, scales);
+
+    auto* ov_row = new wxBoxSizer(wxHORIZONTAL);
+    sp_overscan_v_ = new wxSpinCtrl(page, wxID_ANY, "0", wxDefaultPosition, {70, -1}, wxSP_ARROW_KEYS, 0, 16, 0);
+    sp_overscan_h_ = new wxSpinCtrl(page, wxID_ANY, "0", wxDefaultPosition, {70, -1}, wxSP_ARROW_KEYS, 0, 16, 0);
+    ov_row->Add(new wxStaticText(page, wxID_ANY, "Top/Bottom:"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
+    ov_row->Add(sp_overscan_v_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 14);
+    ov_row->Add(new wxStaticText(page, wxID_ANY, "Left/Right:"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
+    ov_row->Add(sp_overscan_h_, 0, wxALIGN_CENTER_VERTICAL);
+
+    form->Add(new wxStaticText(page, wxID_ANY, "Aspect Ratio:"), 0, wxALIGN_CENTER_VERTICAL);
+    form->Add(ch_aspect_mode_, 0, wxALIGN_CENTER_VERTICAL);
     form->Add(new wxStaticText(page, wxID_ANY, "Maximum Scale:"), 0, wxALIGN_CENTER_VERTICAL);
     form->Add(ch_scale_, 0, wxALIGN_CENTER_VERTICAL);
+    form->Add(new wxStaticText(page, wxID_ANY, "Overscan Crop (px):"), 0, wxALIGN_CENTER_VERTICAL);
+    form->Add(ov_row, 0, wxALIGN_CENTER_VERTICAL);
     scaling_box->Add(form, 0, wxEXPAND | wxALL, 8);
 
-    cb_integer_ = new wxCheckBox(page, wxID_ANY, "Integer pixel scaling (exact pixel multiples)");
-    cb_aspect_ = new wxCheckBox(page, wxID_ANY, "8:7 NTSC CRT pixel aspect ratio");
-    cb_crop_ = new wxCheckBox(page, wxID_ANY, "Crop top and bottom 8 overscan scanlines");
-    cb_smooth_ = new wxCheckBox(page, wxID_ANY, "Bilinear filtering (off = sharp nearest-neighbor pixels)");
+    cb_integer_ = new wxCheckBox(page, wxID_ANY, "Integer pixel scaling (exact integer multiples)");
+    cb_smooth_ = new wxCheckBox(page, wxID_ANY, "Bilinear smooth filtering (off = razor-sharp nearest pixels)");
     scaling_box->Add(cb_integer_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
-    scaling_box->Add(cb_aspect_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
-    scaling_box->Add(cb_crop_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
     scaling_box->Add(cb_smooth_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
 
-    auto* layers_box = new wxStaticBoxSizer(wxVERTICAL, page, "Layers && Chrome");
+    auto* layers_box = new wxStaticBoxSizer(wxVERTICAL, page, "PPU Layers && Telemetry");
     cb_bg_layer_ = new wxCheckBox(page, wxID_ANY, "Enable PPU background layer");
     cb_spr_layer_ = new wxCheckBox(page, wxID_ANY, "Enable PPU sprite layer");
-    cb_hud_ = new wxCheckBox(page, wxID_ANY, "Show on-screen FPS / CPU / PPU telemetry overlay");
-    cb_statusbar_ = new wxCheckBox(page, wxID_ANY, "Show window status bar");
+    cb_hud_ = new wxCheckBox(page, wxID_ANY, "Show on-screen FPS / frame-time / CPU / PPU HUD overlay");
     layers_box->Add(cb_bg_layer_, 0, wxALL, 8);
     layers_box->Add(cb_spr_layer_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
     layers_box->Add(cb_hud_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
-    layers_box->Add(cb_statusbar_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
 
     sizer->Add(scaling_box, 0, wxEXPAND | wxALL, 10);
     sizer->Add(layers_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
@@ -201,16 +215,27 @@ wxPanel* SettingsWindow::build_render_page(wxWindow* parent) {
             notify_changed();
         });
     };
-    bind_chk(cb_aspect_, settings_.aspect_ratio);
     bind_chk(cb_integer_, settings_.integer_scale);
-    bind_chk(cb_crop_, settings_.crop_overscan);
     bind_chk(cb_smooth_, settings_.smooth_filter);
     bind_chk(cb_bg_layer_, settings_.show_background);
     bind_chk(cb_spr_layer_, settings_.show_sprites);
     bind_chk(cb_hud_, settings_.show_hud);
-    bind_chk(cb_statusbar_, settings_.show_statusbar);
+    ch_aspect_mode_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
+        settings_.aspect_mode = std::clamp(ch_aspect_mode_->GetSelection(), 0, 3);
+        settings_.aspect_ratio = (settings_.aspect_mode == 0);
+        notify_changed();
+    });
     ch_scale_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
         settings_.window_scale = std::max(0, ch_scale_->GetSelection());
+        notify_changed();
+    });
+    sp_overscan_v_->Bind(wxEVT_SPINCTRL, [this](wxSpinEvent&) {
+        settings_.overscan_v = sp_overscan_v_->GetValue();
+        settings_.crop_overscan = settings_.overscan_v > 0;
+        notify_changed();
+    });
+    sp_overscan_h_->Bind(wxEVT_SPINCTRL, [this](wxSpinEvent&) {
+        settings_.overscan_h = sp_overscan_h_->GetValue();
         notify_changed();
     });
 
@@ -232,8 +257,10 @@ wxPanel* SettingsWindow::build_input_page(wxWindow* parent) {
     ch_input_profile_->SetSelection(0);
     top_row->Add(ch_input_profile_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 16);
 
-    cb_joystick_ = new wxCheckBox(page, wxID_ANY, "Enable USB / Bluetooth gamepad (Port 1)");
-    top_row->Add(cb_joystick_, 0, wxALIGN_CENTER_VERTICAL);
+    cb_joystick_ = new wxCheckBox(page, wxID_ANY, "Enable gamepad (Port 1)");
+    cb_bg_input_ = new wxCheckBox(page, wxID_ANY, "Allow gamepad while unfocused");
+    top_row->Add(cb_joystick_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
+    top_row->Add(cb_bg_input_, 0, wxALIGN_CENTER_VERTICAL);
     sizer->Add(top_row, 0, wxEXPAND | wxALL, 10);
 
     auto* pad_box = new wxStaticBoxSizer(wxVERTICAL, page, "Button Mapping (click button to rebind)");
@@ -269,6 +296,10 @@ wxPanel* SettingsWindow::build_input_page(wxWindow* parent) {
     ch_input_profile_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) { refresh_input_buttons(); });
     cb_joystick_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
         settings_.enable_joystick = cb_joystick_->GetValue();
+        notify_changed();
+    });
+    cb_bg_input_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+        settings_.background_input = cb_bg_input_->GetValue();
         notify_changed();
     });
 
@@ -399,8 +430,10 @@ wxPanel* SettingsWindow::build_emulation_page(wxWindow* parent) {
     form->Add(sp_slot_, 0, wxALIGN_CENTER_VERTICAL);
 
     cb_pause_blur_ = new wxCheckBox(page, wxID_ANY, "Pause emulation when main window loses focus");
+    cb_auto_resume_ = new wxCheckBox(page, wxID_ANY, "Auto-save && resume session state when closing/reopening a ROM");
     hw_box->Add(form, 0, wxEXPAND | wxALL, 8);
-    hw_box->Add(cb_pause_blur_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    hw_box->Add(cb_pause_blur_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    hw_box->Add(cb_auto_resume_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
 
     auto* quirk_box = new wxStaticBoxSizer(wxVERTICAL, page, "Hardware Revision Quirks");
     cb_dmc_dup_ = new wxCheckBox(page, wxID_ANY, "2A03H DMC 1-byte sample duplication glitch");
@@ -443,6 +476,10 @@ wxPanel* SettingsWindow::build_emulation_page(wxWindow* parent) {
     });
     cb_pause_blur_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
         settings_.pause_on_focus_loss = cb_pause_blur_->GetValue();
+        notify_changed();
+    });
+    cb_auto_resume_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+        settings_.auto_resume_state = cb_auto_resume_->GetValue();
         notify_changed();
     });
     cb_dmc_dup_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
@@ -546,6 +583,28 @@ wxPanel* SettingsWindow::build_interface_page(wxWindow* parent) {
     auto* page = new wxPanel(parent, wxID_ANY);
     auto* sizer = new wxBoxSizer(wxVERTICAL);
 
+    auto* ui_box = new wxStaticBoxSizer(wxVERTICAL, page, "Window Chrome && Appearance");
+    auto* ui_form = new wxFlexGridSizer(2, 8, 14);
+    ui_form->AddGrowableCol(1, 1);
+
+    wxArrayString themes;
+    themes.Add("System Default");
+    themes.Add("Light Appearance");
+    themes.Add("Dark Appearance");
+    ch_theme_mode_ = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, themes);
+    ui_form->Add(new wxStaticText(page, wxID_ANY, "Appearance (GTK / OS Theme):"), 0, wxALIGN_CENTER_VERTICAL);
+    ui_form->Add(ch_theme_mode_, 0, wxALIGN_CENTER_VERTICAL);
+    ui_box->Add(ui_form, 0, wxEXPAND | wxALL, 8);
+
+    cb_show_toolbar_ = new wxCheckBox(page, wxID_ANY, "Show main window toolbar (Ctrl+T)");
+    cb_hide_tb_ingame_ = new wxCheckBox(page, wxID_ANY, "Automatically hide toolbar while in-game");
+    cb_statusbar_ = new wxCheckBox(page, wxID_ANY, "Show window status bar");
+    cb_remember_size_ = new wxCheckBox(page, wxID_ANY, "Remember main window size across sessions");
+    ui_box->Add(cb_show_toolbar_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    ui_box->Add(cb_hide_tb_ingame_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    ui_box->Add(cb_statusbar_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    ui_box->Add(cb_remember_size_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+
     auto* gal_box = new wxStaticBoxSizer(wxVERTICAL, page, "ROM Library && Updates");
     auto* form = new wxFlexGridSizer(2, 8, 14);
     form->AddGrowableCol(1, 1);
@@ -569,12 +628,33 @@ wxPanel* SettingsWindow::build_interface_page(wxWindow* parent) {
 
     cb_online_covers_ = new wxCheckBox(page, wxID_ANY, "Download boxart covers automatically (Libretro Thumbnails)");
     cb_updates_ = new wxCheckBox(page, wxID_ANY, "Check GitHub Releases for new versions in background");
-    gal_box->Add(cb_online_covers_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    gal_box->Add(cb_online_covers_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
     gal_box->Add(cb_updates_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
 
-    sizer->Add(gal_box, 0, wxEXPAND | wxALL, 10);
+    sizer->Add(ui_box, 0, wxEXPAND | wxALL, 10);
+    sizer->Add(gal_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
     page->SetSizer(sizer);
 
+    ch_theme_mode_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
+        settings_.theme_mode = std::clamp(ch_theme_mode_->GetSelection(), 0, 2);
+        notify_changed();
+    });
+    cb_show_toolbar_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+        settings_.show_toolbar = cb_show_toolbar_->GetValue();
+        notify_changed();
+    });
+    cb_hide_tb_ingame_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+        settings_.hide_toolbar_in_game = cb_hide_tb_ingame_->GetValue();
+        notify_changed();
+    });
+    cb_statusbar_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+        settings_.show_statusbar = cb_statusbar_->GetValue();
+        notify_changed();
+    });
+    cb_remember_size_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+        settings_.remember_window_size = cb_remember_size_->GetValue();
+        notify_changed();
+    });
     ch_gallery_mode_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
         settings_.gallery_mode = ch_gallery_mode_->GetSelection() == 0
             ? GalleryViewMode::ListView : GalleryViewMode::GridCards;
@@ -598,17 +678,18 @@ wxPanel* SettingsWindow::build_interface_page(wxWindow* parent) {
 
 void SettingsWindow::refresh_from_settings() {
     syncing_ = true;
-    cb_aspect_->SetValue(settings_.aspect_ratio);
-    cb_integer_->SetValue(settings_.integer_scale);
-    cb_crop_->SetValue(settings_.crop_overscan);
-    cb_smooth_->SetValue(settings_.smooth_filter);
+    ch_aspect_mode_->SetSelection(std::clamp(settings_.aspect_mode, 0, 3));
     ch_scale_->SetSelection(std::clamp(settings_.window_scale, 0, 6));
+    sp_overscan_v_->SetValue(std::clamp(settings_.overscan_v, 0, 16));
+    sp_overscan_h_->SetValue(std::clamp(settings_.overscan_h, 0, 16));
+    cb_integer_->SetValue(settings_.integer_scale);
+    cb_smooth_->SetValue(settings_.smooth_filter);
     cb_bg_layer_->SetValue(settings_.show_background);
     cb_spr_layer_->SetValue(settings_.show_sprites);
     cb_hud_->SetValue(settings_.show_hud);
-    cb_statusbar_->SetValue(settings_.show_statusbar);
 
     cb_joystick_->SetValue(settings_.enable_joystick);
+    cb_bg_input_->SetValue(settings_.background_input);
     refresh_input_buttons();
 
     cb_mute_->SetValue(settings_.mute);
@@ -623,6 +704,7 @@ void SettingsWindow::refresh_from_settings() {
     sl_turbo_->SetValue(settings_.turbo_percent);
     sp_slot_->SetValue(settings_.state_slot);
     cb_pause_blur_->SetValue(settings_.pause_on_focus_loss);
+    cb_auto_resume_->SetValue(settings_.auto_resume_state);
     cb_dmc_dup_->SetValue(settings_.dmc_duplication);
     cb_oam_decay_->SetValue(settings_.oam_decay);
     cb_ppu_2000_glitch_->SetValue(settings_.ppu_2000_glitch);
@@ -630,6 +712,11 @@ void SettingsWindow::refresh_from_settings() {
 
     refresh_directories_list();
 
+    ch_theme_mode_->SetSelection(std::clamp(settings_.theme_mode, 0, 2));
+    cb_show_toolbar_->SetValue(settings_.show_toolbar);
+    cb_hide_tb_ingame_->SetValue(settings_.hide_toolbar_in_game);
+    cb_statusbar_->SetValue(settings_.show_statusbar);
+    cb_remember_size_->SetValue(settings_.remember_window_size);
     ch_gallery_mode_->SetSelection(settings_.gallery_mode == GalleryViewMode::ListView ? 0 : 1);
     ch_card_zoom_->SetSelection(std::clamp(settings_.card_zoom, 0, 2));
     cb_online_covers_->SetValue(settings_.online_covers);

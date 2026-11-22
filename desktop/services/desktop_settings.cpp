@@ -75,14 +75,21 @@ void DesktopSettings::load(const std::filesystem::path& file) {
     }
 
     aspect_ratio = doc.value("aspect_ratio", aspect_ratio);
+    aspect_mode = std::clamp(doc.value("aspect_mode", aspect_ratio ? 0 : 2), 0, 3);
     integer_scale = doc.value("integer_scale", integer_scale);
     crop_overscan = doc.value("crop_overscan", crop_overscan);
+    overscan_v = std::clamp(doc.value("overscan_v", crop_overscan ? 8 : 0), 0, 16);
+    overscan_h = std::clamp(doc.value("overscan_h", 0), 0, 16);
+    crop_overscan = overscan_v > 0;
     smooth_filter = doc.value("smooth_filter", smooth_filter);
     window_scale = std::clamp(doc.value("window_scale", window_scale), 0, 6);
     show_background = doc.value("show_background", show_background);
     show_sprites = doc.value("show_sprites", show_sprites);
     show_hud = doc.value("show_hud", show_hud);
     show_statusbar = doc.value("show_statusbar", show_statusbar);
+    show_toolbar = doc.value("show_toolbar", show_toolbar);
+    hide_toolbar_in_game = doc.value("hide_toolbar_in_game", hide_toolbar_in_game);
+    theme_mode = std::clamp(doc.value("theme_mode", theme_mode), 0, 2);
 
     mute = doc.value("mute", mute);
     volume = std::clamp(doc.value("volume", volume), 0.0, 1.0);
@@ -100,6 +107,8 @@ void DesktopSettings::load(const std::filesystem::path& file) {
     turbo_percent = std::clamp(doc.value("turbo_percent", turbo_percent), 150, 800);
     state_slot = std::clamp(doc.value("state_slot", state_slot), 1, 9);
     pause_on_focus_loss = doc.value("pause_on_focus_loss", pause_on_focus_loss);
+    auto_resume_state = doc.value("auto_resume_state", auto_resume_state);
+    background_input = doc.value("background_input", background_input);
     dmc_duplication = doc.value("dmc_duplication", dmc_duplication);
     oam_decay = doc.value("oam_decay", oam_decay);
     ppu_2000_glitch = doc.value("ppu_2000_glitch", ppu_2000_glitch);
@@ -110,6 +119,9 @@ void DesktopSettings::load(const std::filesystem::path& file) {
     online_covers = doc.value("online_covers", online_covers);
     check_updates = doc.value("check_updates", check_updates);
     card_zoom = std::clamp(doc.value("card_zoom", card_zoom), 0, 2);
+    remember_window_size = doc.value("remember_window_size", remember_window_size);
+    window_width = std::clamp(doc.value("window_width", window_width), 640, 4096);
+    window_height = std::clamp(doc.value("window_height", window_height), 480, 4096);
 
     if (doc.contains("nes_keys") && doc["nes_keys"].is_array() && doc["nes_keys"].size() == 2) {
         for (std::size_t p = 0; p < 2; ++p) {
@@ -152,14 +164,20 @@ bool DesktopSettings::save(const std::filesystem::path& file) const {
         {"recent", pack_paths(recent)},
         {"fds_bios", to_u8(fds_bios)},
         {"aspect_ratio", aspect_ratio},
+        {"aspect_mode", aspect_mode},
         {"integer_scale", integer_scale},
         {"crop_overscan", crop_overscan},
+        {"overscan_v", overscan_v},
+        {"overscan_h", overscan_h},
         {"smooth_filter", smooth_filter},
         {"window_scale", window_scale},
         {"show_background", show_background},
         {"show_sprites", show_sprites},
         {"show_hud", show_hud},
         {"show_statusbar", show_statusbar},
+        {"show_toolbar", show_toolbar},
+        {"hide_toolbar_in_game", hide_toolbar_in_game},
+        {"theme_mode", theme_mode},
         {"mute", mute},
         {"volume", volume},
         {"nes_channel_mute", nes_channel_mute},
@@ -170,6 +188,8 @@ bool DesktopSettings::save(const std::filesystem::path& file) const {
         {"turbo_percent", turbo_percent},
         {"state_slot", state_slot},
         {"pause_on_focus_loss", pause_on_focus_loss},
+        {"auto_resume_state", auto_resume_state},
+        {"background_input", background_input},
         {"dmc_duplication", dmc_duplication},
         {"oam_decay", oam_decay},
         {"ppu_2000_glitch", ppu_2000_glitch},
@@ -178,6 +198,9 @@ bool DesktopSettings::save(const std::filesystem::path& file) const {
         {"online_covers", online_covers},
         {"check_updates", check_updates},
         {"card_zoom", card_zoom},
+        {"remember_window_size", remember_window_size},
+        {"window_width", window_width},
+        {"window_height", window_height},
         {"nes_keys", nes_keys},
         {"snes_keys", snes_keys},
         {"hotkey_pause", hotkey_pause},

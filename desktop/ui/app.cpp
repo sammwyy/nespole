@@ -18,6 +18,7 @@
 #include "tools/extractor.hpp"
 #include "ui/debugger_windows.hpp"
 #include "ui/gallery_panel.hpp"
+#include "ui/icons.hpp"
 #include "ui/settings_window.hpp"
 #include "ui/tool_windows.hpp"
 #include "ui/wx_helpers.hpp"
@@ -102,21 +103,39 @@ enum MenuId {
     IdPort2Base,
     IdPort2Last = IdPort2Base + 6,
 
-    // Options menu -> shortcuts into SettingsWindow sidebar categories + quick toggles
+    // Separated Video / Audio / View menu items
     IdOptRender,
     IdOptInput,
     IdOptAudio,
     IdOptEmulation,
     IdOptDirectories,
     IdOptInterface,
-    IdQuickAspect,
+    IdAutoResumeToggle,
+    IdAspectBase,
+    IdAspectLast = IdAspectBase + 3,
+    IdScaleBase,
+    IdScaleLast = IdScaleBase + 6,
     IdQuickInteger,
     IdQuickCrop,
     IdQuickSmooth,
+    IdQuickBgLayer,
+    IdQuickSprLayer,
     IdQuickHud,
     IdQuickMute,
+    IdVol25,
+    IdVol50,
+    IdVol75,
+    IdVol100,
+    IdNesChBase,
+    IdNesChLast = IdNesChBase + 4,
+    IdShowToolbar,
+    IdHideToolbarInGame,
+    IdShowStatusBar,
     IdViewGrid,
     IdViewList,
+    IdThemeSystem,
+    IdThemeLight,
+    IdThemeDark,
 
     // Tools & Multi-window studio
     IdToolCpuDebugger,
@@ -186,6 +205,9 @@ private:
 
     void create_menus();
     void create_toolbar();
+    void rebuild_toolbar_icons();
+    void update_toolbar_visibility();
+    void apply_theme();
     void create_layout();
     void arrange_studio_windows();
     void rebuild_recent_menu();
@@ -324,8 +346,8 @@ GameplayCanvas::GameplayCanvas(MainFrame& owner)
     Bind(wxEVT_MOTION, &GameplayCanvas::OnMouse, this);
     Bind(wxEVT_LEFT_DCLICK, [this](wxMouseEvent&) {
         const bool next_fs = !owner_.IsFullScreen();
-        if (owner_.tool_bar_) owner_.tool_bar_->Show(!next_fs);
         owner_.ShowFullScreen(next_fs, wxFULLSCREEN_NOBORDER | wxFULLSCREEN_NOCAPTION);
+        owner_.update_toolbar_visibility();
         owner_.sync_menu_checks();
     });
 }
@@ -384,7 +406,12 @@ MainFrame::MainFrame(const DesktopLaunchRequest& req)
       audio_(req.null_audio),
       timer_(this) {
     SetMinSize({760, 520});
+    SetIcon(icons::app_icon());
     settings_.load(settings_file_);
+    if (settings_.remember_window_size) {
+        SetSize({settings_.window_width, settings_.window_height});
+    }
+    apply_theme();
 
     // Apply CLI launch overrides cleanly
     for (const auto& f : req.extra_library_folders) {
@@ -569,6 +596,15 @@ void MainFrame::ensure_tool_windows() {
     sprov.live_rom_path = [this]() { return current_rom_path_; };
     sprov.config_home = config_home_;
     extractor_win_ = new DecompilerExtractorWindow(this, std::move(sprov));
+
+    const auto ic = icons::app_icon();
+    for (wxFrame* w : {static_cast<wxFrame*>(settings_win_), static_cast<wxFrame*>(cpu_debug_win_),
+                       static_cast<wxFrame*>(mem_debug_win_), static_cast<wxFrame*>(ppu_debug_win_),
+                       static_cast<wxFrame*>(apu_debug_win_), static_cast<wxFrame*>(cheats_win_),
+                       static_cast<wxFrame*>(mods_win_), static_cast<wxFrame*>(tas_win_),
+                       static_cast<wxFrame*>(extractor_win_)}) {
+        if (w) w->SetIcon(ic);
+    }
 }
 
 void MainFrame::create_menus() {
@@ -582,7 +618,9 @@ void MainFrame::create_menus() {
     file_menu->Append(IdRefreshLibrary, "&Refresh ROM Gallery\tF5");
     file_menu->AppendSeparator();
     file_menu->Append(IdSaveScreenshot, "Save &Screenshot...\tF12");
-    file_menu->Append(IdCloseToGallery, "&Close Game (Back to Gallery)\tCtrl+W");
+    file_menu->Append(IdCloseToGallery, "&Close Game (Back to Library)\tCtrl+W");
+    file_menu->AppendSeparator();
+    file_menu->Append(IdOptRender, "&Preferences...\tCtrl+,");
     file_menu->AppendSeparator();
     file_menu->Append(wxID_EXIT, "E&xit\tAlt+F4");
 
@@ -636,36 +674,78 @@ void MainFrame::create_menus() {
     cart_sub->AppendSubMenu(p1_sub, "Controller Port &1");
     cart_sub->AppendSubMenu(p2_sub, "Controller Port &2");
     emu_menu->AppendSubMenu(cart_sub, "&Peripherals && Disk System");
+    emu_menu->AppendSeparator();
+    emu_menu->AppendCheckItem(IdAutoResumeToggle, "Auto-Save && Resume Session State");
+    emu_menu->Append(IdOptEmulation, "&Emulation && Hardware Quirks...");
+    emu_menu->Append(IdOptInput, "&Input && Hotkey Bindings...");
 
-    auto* opt_menu = new wxMenu;
-    opt_menu->Append(IdOptRender, "&Render && Video Settings...\tCtrl+,");
-    opt_menu->Append(IdOptInput, "&Input && Controller Settings...");
-    opt_menu->Append(IdOptAudio, "&Audio && Mixer Settings...");
-    opt_menu->Append(IdOptEmulation, "&Emulation && Timing Settings...");
-    opt_menu->Append(IdOptDirectories, "&Directories && BIOS Settings...");
-    opt_menu->Append(IdOptInterface, "Gallery && &UI Settings...");
-    opt_menu->AppendSeparator();
-    opt_menu->AppendCheckItem(IdFullScreen, "&Fullscreen Mode\tF11");
-    opt_menu->AppendCheckItem(IdQuickAspect, "8:7 NTSC Aspect Ratio");
-    opt_menu->AppendCheckItem(IdQuickInteger, "Integer Pixel Scaling");
-    opt_menu->AppendCheckItem(IdQuickCrop, "Crop Overscan (8px)");
-    opt_menu->AppendCheckItem(IdQuickSmooth, "Smooth Bilinear Filter");
-    opt_menu->AppendCheckItem(IdQuickHud, "Show Telemetry HUD Overlay");
-    opt_menu->AppendCheckItem(IdQuickMute, "Mute Audio\tCtrl+M");
-    opt_menu->AppendSeparator();
-    opt_menu->AppendRadioItem(IdViewGrid, "Gallery: Grid Cards View");
-    opt_menu->AppendRadioItem(IdViewList, "Gallery: Detailed List View");
+    auto* video_menu = new wxMenu;
+    video_menu->AppendCheckItem(IdFullScreen, "&Fullscreen\tF11");
+    video_menu->AppendSeparator();
+    auto* aspect_sub = new wxMenu;
+    aspect_sub->AppendRadioItem(IdAspectBase + 0, "8:7 NTSC PAR");
+    aspect_sub->AppendRadioItem(IdAspectBase + 1, "4:3 CRT TV");
+    aspect_sub->AppendRadioItem(IdAspectBase + 2, "1:1 Square Pixels");
+    aspect_sub->AppendRadioItem(IdAspectBase + 3, "Stretch to Window");
+    video_menu->AppendSubMenu(aspect_sub, "&Aspect Ratio");
+
+    auto* scale_sub = new wxMenu;
+    scale_sub->AppendRadioItem(IdScaleBase + 0, "Fit Window (Auto)");
+    for (int s = 1; s <= 6; ++s)
+        scale_sub->AppendRadioItem(IdScaleBase + s, wxString::Format("%dx Native", s));
+    video_menu->AppendSubMenu(scale_sub, "&Maximum Scale");
+
+    video_menu->AppendCheckItem(IdQuickInteger, "&Integer Pixel Scaling");
+    video_menu->AppendCheckItem(IdQuickSmooth, "&Bilinear Smooth Filter");
+    video_menu->AppendCheckItem(IdQuickCrop, "&Crop Overscan (8px)");
+    video_menu->AppendSeparator();
+    video_menu->AppendCheckItem(IdQuickBgLayer, "Show &Background Layer");
+    video_menu->AppendCheckItem(IdQuickSprLayer, "Show &Sprite Layer");
+    video_menu->AppendCheckItem(IdQuickHud, "Show On-Screen &Telemetry HUD");
+    video_menu->AppendSeparator();
+    video_menu->Append(IdOptRender, "&Video Settings...");
+
+    auto* audio_menu = new wxMenu;
+    audio_menu->AppendCheckItem(IdQuickMute, "&Mute Audio\tCtrl+M");
+    auto* vol_sub = new wxMenu;
+    vol_sub->Append(IdVol25, "25% Volume");
+    vol_sub->Append(IdVol50, "50% Volume");
+    vol_sub->Append(IdVol75, "75% Volume");
+    vol_sub->Append(IdVol100, "100% Volume");
+    audio_menu->AppendSubMenu(vol_sub, "Quick &Volume");
+    auto* ch_sub = new wxMenu;
+    static constexpr const char* kNesChLabels[]{"Pulse 1", "Pulse 2", "Triangle", "Noise", "DMC"};
+    for (int i = 0; i < 5; ++i) ch_sub->AppendCheckItem(IdNesChBase + i, kNesChLabels[i]);
+    audio_menu->AppendSubMenu(ch_sub, "NES APU &Channels");
+    audio_menu->AppendSeparator();
+    audio_menu->Append(IdOptAudio, "&Audio && Mixer Settings...");
+
+    auto* view_menu = new wxMenu;
+    view_menu->AppendCheckItem(IdShowToolbar, "Show &Toolbar\tCtrl+T");
+    view_menu->AppendCheckItem(IdHideToolbarInGame, "Auto-Hide Toolbar &In-Game");
+    view_menu->AppendCheckItem(IdShowStatusBar, "Show &Status Bar");
+    view_menu->AppendSeparator();
+    view_menu->AppendRadioItem(IdViewList, "Library: &Table View");
+    view_menu->AppendRadioItem(IdViewGrid, "Library: &Cover Grid View");
+    view_menu->AppendSeparator();
+    auto* theme_sub = new wxMenu;
+    theme_sub->AppendRadioItem(IdThemeSystem, "&System Default");
+    theme_sub->AppendRadioItem(IdThemeLight, "&Light Appearance");
+    theme_sub->AppendRadioItem(IdThemeDark, "&Dark Appearance");
+    view_menu->AppendSubMenu(theme_sub, "&Appearance (GTK / OS Theme)");
+    view_menu->AppendSeparator();
+    view_menu->Append(IdOptDirectories, "ROM &Directories && BIOS...");
+    view_menu->Append(IdOptInterface, "&Interface && Library Settings...");
 
     auto* tools_menu = new wxMenu;
-    tools_menu->Append(IdToolCheats, "&Cheats && ROM Registry...\tCtrl+G");
+    tools_menu->Append(IdToolCpuDebugger, "&CPU Debugger && Stack...\tF9");
+    tools_menu->Append(IdToolMemoryViewer, "&Memory Inspector && Watches...\tF10");
+    tools_menu->Append(IdToolPpuViewer, "&PPU Tilemaps / Sprites / Palettes...");
+    tools_menu->Append(IdToolApuViewer, "&APU Oscilloscope && Mixer...");
+    tools_menu->AppendSeparator();
+    tools_menu->Append(IdToolCheats, "&Cheats && ROM Notes...\tCtrl+G");
     tools_menu->Append(IdToolMods, "ROM &Patches / Mods (IPS/BPS/UPS)...");
     tools_menu->Append(IdToolTasPlayer, "&TAS Movie Player (.fm2 / .bk2)...");
-    tools_menu->AppendSeparator();
-    tools_menu->Append(IdToolCpuDebugger, "&CPU Debugger && Breakpoints...\tF9");
-    tools_menu->Append(IdToolMemoryViewer, "&Memory && RAM Hex Editor...\tF10");
-    tools_menu->Append(IdToolPpuViewer, "&PPU / VRAM / Nametable / OAM Viewer...");
-    tools_menu->Append(IdToolApuViewer, "&APU / DSP Channel Monitor...");
-    tools_menu->AppendSeparator();
     tools_menu->Append(IdToolExtractor, "&Decompiler && Asset Extractor...");
     tools_menu->AppendSeparator();
     tools_menu->Append(IdArrangeStudio, "&Arrange Studio Windows Around Emulator\tCtrl+Shift+A");
@@ -676,7 +756,9 @@ void MainFrame::create_menus() {
 
     menu_bar_->Append(file_menu, "&File");
     menu_bar_->Append(emu_menu, "&Emulation");
-    menu_bar_->Append(opt_menu, "&Options");
+    menu_bar_->Append(video_menu, "&Video");
+    menu_bar_->Append(audio_menu, "&Audio");
+    menu_bar_->Append(view_menu, "&View");
     menu_bar_->Append(tools_menu, "&Tools");
     menu_bar_->Append(help_menu, "&Help");
     SetMenuBar(menu_bar_);
@@ -777,18 +859,68 @@ void MainFrame::create_menus() {
 
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
         const bool next_fs = !IsFullScreen();
-        if (tool_bar_) tool_bar_->Show(!next_fs);
         ShowFullScreen(next_fs, wxFULLSCREEN_NOBORDER | wxFULLSCREEN_NOCAPTION);
+        update_toolbar_visibility();
         sync_menu_checks();
     }, IdFullScreen);
-    Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.aspect_ratio = e.IsChecked(); on_settings_changed(false); }, IdQuickAspect);
+    Bind(wxEVT_MENU, [this](wxCommandEvent& e) {
+        settings_.auto_resume_state = e.IsChecked();
+        on_settings_changed(false);
+    }, IdAutoResumeToggle);
+    for (int a = 0; a < 4; ++a) {
+        Bind(wxEVT_MENU, [this, a](wxCommandEvent&) {
+            settings_.aspect_mode = a;
+            settings_.aspect_ratio = (a == 0);
+            on_settings_changed(false);
+        }, IdAspectBase + a);
+    }
+    for (int s = 0; s <= 6; ++s) {
+        Bind(wxEVT_MENU, [this, s](wxCommandEvent&) {
+            settings_.window_scale = s;
+            on_settings_changed(false);
+        }, IdScaleBase + s);
+    }
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.integer_scale = e.IsChecked(); on_settings_changed(false); }, IdQuickInteger);
-    Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.crop_overscan = e.IsChecked(); update_framebuffer_bitmap(); on_settings_changed(false); }, IdQuickCrop);
+    Bind(wxEVT_MENU, [this](wxCommandEvent& e) {
+        settings_.crop_overscan = e.IsChecked();
+        settings_.overscan_v = e.IsChecked() ? 8 : 0;
+        update_framebuffer_bitmap();
+        on_settings_changed(false);
+    }, IdQuickCrop);
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.smooth_filter = e.IsChecked(); on_settings_changed(false); }, IdQuickSmooth);
+    Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.show_background = e.IsChecked(); on_settings_changed(false); }, IdQuickBgLayer);
+    Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.show_sprites = e.IsChecked(); on_settings_changed(false); }, IdQuickSprLayer);
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.show_hud = e.IsChecked(); on_settings_changed(false); }, IdQuickHud);
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.mute = e.IsChecked(); on_settings_changed(false); }, IdQuickMute);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.volume = 0.25; settings_.mute = false; on_settings_changed(false); }, IdVol25);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.volume = 0.50; settings_.mute = false; on_settings_changed(false); }, IdVol50);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.volume = 0.75; settings_.mute = false; on_settings_changed(false); }, IdVol75);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.volume = 1.00; settings_.mute = false; on_settings_changed(false); }, IdVol100);
+    for (int c = 0; c < 5; ++c) {
+        Bind(wxEVT_MENU, [this, c](wxCommandEvent& e) {
+            const auto bit = static_cast<std::uint8_t>(1u << c);
+            if (e.IsChecked()) settings_.nes_channel_mute &= ~bit;
+            else settings_.nes_channel_mute |= bit;
+            on_settings_changed(false);
+        }, IdNesChBase + c);
+    }
+    Bind(wxEVT_MENU, [this](wxCommandEvent& e) {
+        settings_.show_toolbar = e.IsChecked();
+        on_settings_changed(false);
+    }, IdShowToolbar);
+    Bind(wxEVT_MENU, [this](wxCommandEvent& e) {
+        settings_.hide_toolbar_in_game = e.IsChecked();
+        on_settings_changed(false);
+    }, IdHideToolbarInGame);
+    Bind(wxEVT_MENU, [this](wxCommandEvent& e) {
+        settings_.show_statusbar = e.IsChecked();
+        on_settings_changed(false);
+    }, IdShowStatusBar);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.gallery_mode = GalleryViewMode::GridCards; on_settings_changed(false); }, IdViewGrid);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.gallery_mode = GalleryViewMode::ListView; on_settings_changed(false); }, IdViewList);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.theme_mode = 0; apply_theme(); on_settings_changed(false); }, IdThemeSystem);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.theme_mode = 1; apply_theme(); on_settings_changed(false); }, IdThemeLight);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.theme_mode = 2; apply_theme(); on_settings_changed(false); }, IdThemeDark);
 
     // Tools windows
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
@@ -884,6 +1016,7 @@ void MainFrame::create_menus() {
         {wxACCEL_CTRL | wxACCEL_SHIFT, 'R', IdHardPower},
         {wxACCEL_CTRL, 'Z', IdUndoState},
         {wxACCEL_CTRL, 'M', IdQuickMute},
+        {wxACCEL_CTRL, 'T', IdShowToolbar},
         {wxACCEL_CTRL, 'G', IdToolCheats},
         {wxACCEL_CTRL, ',', IdOptRender},
         {wxACCEL_CTRL | wxACCEL_SHIFT, 'A', IdArrangeStudio},
@@ -897,25 +1030,79 @@ void MainFrame::create_menus() {
 
 void MainFrame::create_toolbar() {
     tool_bar_ = CreateToolBar(wxTB_HORIZONTAL | wxTB_FLAT | wxTB_TEXT);
-    const wxSize icon_sz(16, 16);
-    const auto icon = [&](const wxArtID& id) { return wxArtProvider::GetBitmap(id, wxART_TOOLBAR, icon_sz); };
+    const auto ic = [](icons::Id id) { return icons::toolbar_bitmap(id); };
 
-    tool_bar_->AddTool(IdOpenRom, "Open", icon(wxART_FILE_OPEN), "Open Cartridge, Disk, or NSF (Ctrl+O)");
-    tool_bar_->AddTool(IdCloseToGallery, "Library", icon(wxART_GO_HOME), "Close Game and Return to Library (Ctrl+W)");
+    tool_bar_->AddTool(IdOpenRom, "Open", ic(icons::Id::Open), "Open Cartridge, Disk, or NSF (Ctrl+O)");
+    tool_bar_->AddTool(IdAddFolder, "Add Folder", ic(icons::Id::AddFolder), "Add ROM Library Directory");
+    tool_bar_->AddTool(IdCloseToGallery, "Library", ic(icons::Id::Library), "Close Game and Return to Library (Ctrl+W)");
     tool_bar_->AddSeparator();
-    tool_bar_->AddCheckTool(IdPause, "Pause", icon(wxART_EXECUTABLE_FILE), wxNullBitmap, "Pause / Resume Emulation (Esc)");
-    tool_bar_->AddTool(IdSoftReset, "Reset", icon(wxART_UNDO), "Soft Reset Console (Ctrl+R)");
-    tool_bar_->AddTool(IdSaveStateSlot, "Save", icon(wxART_FILE_SAVE), "Save State to Active Slot (Shift+F5)");
-    tool_bar_->AddTool(IdLoadStateSlot, "Load", icon(wxART_FOLDER_OPEN), "Load State from Active Slot (F7)");
+    tool_bar_->AddCheckTool(IdPause, "Pause", ic(icons::Id::Pause), wxNullBitmap, "Pause / Resume Emulation (Esc)");
+    tool_bar_->AddTool(IdSoftReset, "Reset", ic(icons::Id::Reset), "Soft Reset Console (Ctrl+R)");
+    tool_bar_->AddTool(IdSaveStateSlot, "Save", ic(icons::Id::SaveState), "Save State to Active Slot (Shift+F5)");
+    tool_bar_->AddTool(IdLoadStateSlot, "Load", ic(icons::Id::LoadState), "Load State from Active Slot (F7)");
+    tool_bar_->AddTool(IdSaveScreenshot, "Shot", ic(icons::Id::Screenshot), "Save PNG Screenshot (F12)");
     tool_bar_->AddSeparator();
-    tool_bar_->AddTool(IdToolCpuDebugger, "CPU", icon(wxART_FIND), "CPU Debugger, Disassembler & Profiler (F9)");
-    tool_bar_->AddTool(IdToolMemoryViewer, "Memory", icon(wxART_REPORT_VIEW), "Live Memory Hex Inspector (F10)");
-    tool_bar_->AddTool(IdToolPpuViewer, "PPU", icon(wxART_MISSING_IMAGE), "PPU Tilemaps, Sprites & Palettes Studio");
-    tool_bar_->AddTool(IdToolApuViewer, "APU", icon(wxART_INFORMATION), "APU Oscilloscope & Channel Mixer");
-    tool_bar_->AddTool(IdToolCheats, "Cheats", icon(wxART_ADD_BOOKMARK), "Cheats & ROM Notes (Ctrl+G)");
+    tool_bar_->AddTool(IdToolCpuDebugger, "CPU", ic(icons::Id::Cpu), "CPU Debugger, Stack & Disassembler (F9)");
+    tool_bar_->AddTool(IdToolMemoryViewer, "Memory", ic(icons::Id::Memory), "Memory Hex Inspector & Watches (F10)");
+    tool_bar_->AddTool(IdToolPpuViewer, "PPU", ic(icons::Id::Ppu), "PPU Tilemaps, Sprites & Palettes");
+    tool_bar_->AddTool(IdToolApuViewer, "APU", ic(icons::Id::Apu), "APU Oscilloscope & Channel Mixer");
+    tool_bar_->AddTool(IdToolCheats, "Cheats", ic(icons::Id::Cheats), "Cheats & ROM Notes (Ctrl+G)");
     tool_bar_->AddSeparator();
-    tool_bar_->AddTool(IdOptRender, "Settings", icon(wxART_LIST_VIEW), "Preferences & Configuration (Ctrl+,)");
+    tool_bar_->AddTool(IdOptRender, "Settings", ic(icons::Id::Settings), "Preferences (Ctrl+,)");
     tool_bar_->Realize();
+    update_toolbar_visibility();
+}
+
+void MainFrame::rebuild_toolbar_icons() {
+    if (!tool_bar_) return;
+    const auto set_ic = [&](int id, icons::Id glyph) {
+        tool_bar_->SetToolNormalBitmap(id, icons::toolbar_bitmap(glyph));
+    };
+    set_ic(IdOpenRom, icons::Id::Open);
+    set_ic(IdAddFolder, icons::Id::AddFolder);
+    set_ic(IdCloseToGallery, icons::Id::Library);
+    set_ic(IdPause, paused_ ? icons::Id::Play : icons::Id::Pause);
+    set_ic(IdSoftReset, icons::Id::Reset);
+    set_ic(IdSaveStateSlot, icons::Id::SaveState);
+    set_ic(IdLoadStateSlot, icons::Id::LoadState);
+    set_ic(IdSaveScreenshot, icons::Id::Screenshot);
+    set_ic(IdToolCpuDebugger, icons::Id::Cpu);
+    set_ic(IdToolMemoryViewer, icons::Id::Memory);
+    set_ic(IdToolPpuViewer, icons::Id::Ppu);
+    set_ic(IdToolApuViewer, icons::Id::Apu);
+    set_ic(IdToolCheats, icons::Id::Cheats);
+    set_ic(IdOptRender, icons::Id::Settings);
+    tool_bar_->Realize();
+}
+
+void MainFrame::update_toolbar_visibility() {
+    if (!tool_bar_) return;
+    const bool visible = !IsFullScreen() && settings_.show_toolbar &&
+                         !(system_ != nullptr && settings_.hide_toolbar_in_game);
+    if (tool_bar_->IsShown() != visible) {
+        tool_bar_->Show(visible);
+        Layout();
+        SendSizeEvent();
+    }
+}
+
+void MainFrame::apply_theme() {
+    apply_native_os_theme(settings_.theme_mode, this);
+    if (settings_win_) {
+        for (wxFrame* w : {static_cast<wxFrame*>(settings_win_), static_cast<wxFrame*>(cpu_debug_win_),
+                           static_cast<wxFrame*>(mem_debug_win_), static_cast<wxFrame*>(ppu_debug_win_),
+                           static_cast<wxFrame*>(apu_debug_win_), static_cast<wxFrame*>(cheats_win_),
+                           static_cast<wxFrame*>(mods_win_), static_cast<wxFrame*>(tas_win_),
+                           static_cast<wxFrame*>(extractor_win_)}) {
+            if (w) {
+                apply_native_os_theme(settings_.theme_mode, w);
+                w->Refresh();
+            }
+        }
+    }
+    rebuild_toolbar_icons();
+    if (gallery_panel_) gallery_panel_->Refresh();
+    Refresh();
 }
 
 void MainFrame::arrange_studio_windows() {
@@ -958,8 +1145,10 @@ void MainFrame::open_settings(SettingsCategory cat) {
 
 void MainFrame::on_settings_changed(bool rescan_library) {
     settings_.save(settings_file_);
+    apply_theme();
     cover_loader_.set_online(settings_.online_covers);
-    GetStatusBar()->Show(settings_.show_statusbar);
+    if (GetStatusBar()) GetStatusBar()->Show(settings_.show_statusbar);
+    update_toolbar_visibility();
     gallery_panel_->set_view_mode(settings_.gallery_mode);
     gallery_panel_->set_card_zoom(settings_.card_zoom);
     if (rescan_library) scan_library();
@@ -1002,25 +1191,42 @@ void MainFrame::sync_menu_checks() {
     menu_bar_->Check(IdSpeed200, settings_.speed_percent == 200);
 
     menu_bar_->Check(IdFullScreen, IsFullScreen());
-    menu_bar_->Check(IdQuickAspect, settings_.aspect_ratio);
+    menu_bar_->Check(IdAutoResumeToggle, settings_.auto_resume_state);
+    for (int a = 0; a < 4; ++a)
+        menu_bar_->Check(IdAspectBase + a, std::clamp(settings_.aspect_mode, 0, 3) == a);
+    for (int s = 0; s <= 6; ++s)
+        menu_bar_->Check(IdScaleBase + s, std::clamp(settings_.window_scale, 0, 6) == s);
     menu_bar_->Check(IdQuickInteger, settings_.integer_scale);
-    menu_bar_->Check(IdQuickCrop, settings_.crop_overscan);
+    menu_bar_->Check(IdQuickCrop, settings_.overscan_v > 0);
     menu_bar_->Check(IdQuickSmooth, settings_.smooth_filter);
+    menu_bar_->Check(IdQuickBgLayer, settings_.show_background);
+    menu_bar_->Check(IdQuickSprLayer, settings_.show_sprites);
     menu_bar_->Check(IdQuickHud, settings_.show_hud);
     menu_bar_->Check(IdQuickMute, settings_.mute);
+    for (int c = 0; c < 5; ++c)
+        menu_bar_->Check(IdNesChBase + c, (settings_.nes_channel_mute & (1u << c)) == 0);
+    menu_bar_->Check(IdShowToolbar, settings_.show_toolbar);
+    menu_bar_->Check(IdHideToolbarInGame, settings_.hide_toolbar_in_game);
+    menu_bar_->Check(IdShowStatusBar, settings_.show_statusbar);
     menu_bar_->Check(IdViewGrid, settings_.gallery_mode == GalleryViewMode::GridCards);
     menu_bar_->Check(IdViewList, settings_.gallery_mode == GalleryViewMode::ListView);
+    menu_bar_->Check(IdThemeSystem, settings_.theme_mode == 0);
+    menu_bar_->Check(IdThemeLight, settings_.theme_mode == 1);
+    menu_bar_->Check(IdThemeDark, settings_.theme_mode == 2);
 
     const int slot = std::clamp(settings_.state_slot, 1, 9);
     menu_bar_->Check(IdSlotBase + slot - 1, true);
 
     if (tool_bar_) {
+        tool_bar_->EnableTool(IdAddFolder, !loaded);
         tool_bar_->EnableTool(IdCloseToGallery, loaded);
         tool_bar_->EnableTool(IdPause, loaded);
         tool_bar_->ToggleTool(IdPause, loaded && paused_);
+        tool_bar_->SetToolNormalBitmap(IdPause, icons::toolbar_bitmap(paused_ ? icons::Id::Play : icons::Id::Pause));
         tool_bar_->EnableTool(IdSoftReset, loaded);
         tool_bar_->EnableTool(IdSaveStateSlot, loaded && !tas_playback_);
         tool_bar_->EnableTool(IdLoadStateSlot, loaded && !tas_playback_);
+        tool_bar_->EnableTool(IdSaveScreenshot, loaded);
     }
 }
 
@@ -1086,6 +1292,7 @@ void MainFrame::scan_library() {
 
 void MainFrame::switch_to_gameplay_view(bool gameplay) {
     view_stack_->SetSelection(gameplay ? 1 : 0);
+    update_toolbar_visibility();
     if (gameplay) gameplay_canvas_->SetFocus();
     Layout();
 }
@@ -1246,6 +1453,18 @@ bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_
     if (extractor_win_->IsShown())
         extractor_win_->refresh_listing();
 
+    if (settings_.auto_resume_state && !tas_playback_) {
+        const auto auto_file = config_home_ / "states" / (effective_rom_id_ + ".auto.nsp");
+        std::error_code ec;
+        if (fs::is_regular_file(auto_file, ec)) {
+            const auto st_bytes = read_file_bytes(auto_file, 16 * 1024 * 1024);
+            std::string serr;
+            if (!st_bytes.empty() && system_->load_state(st_bytes, serr)) {
+                update_framebuffer_bitmap();
+            }
+        }
+    }
+
     show_toast("Loaded " + current_title_);
     return true;
 }
@@ -1253,6 +1472,11 @@ bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_
 void MainFrame::close_to_gallery() {
     if (!system_) return;
     if (!save_battery(true)) return;
+    if (settings_.auto_resume_state && !tas_playback_ && !effective_rom_id_.empty()) {
+        std::error_code ec;
+        fs::create_directories(config_home_ / "states", ec);
+        write_battery_file(config_home_ / "states" / (effective_rom_id_ + ".auto.nsp"), system_->save_state());
+    }
     record_elapsed_playtime();
 
     if (IsFullScreen()) ShowFullScreen(false);
@@ -1731,19 +1955,22 @@ std::uint16_t MainFrame::poll_joystick_mask(bool snes) const {
 
 std::uint16_t MainFrame::compute_input_mask(unsigned port) const {
     if (!system_ || is_key_down(WXK_CONTROL)) return 0;
+    const bool focused = gameplay_canvas_->HasFocus();
     std::uint16_t mask = 0;
-    if (system_->is_snes()) {
-        const auto& map = settings_.snes_keys[port & 1u];
-        for (std::size_t i = 0; i < map.size(); ++i) {
-            if (is_key_down(map[i])) mask |= static_cast<std::uint16_t>(1u << i);
-        }
-    } else {
-        const auto& map = settings_.nes_keys[port & 1u];
-        for (std::size_t i = 0; i < map.size(); ++i) {
-            if (is_key_down(map[i])) mask |= static_cast<std::uint16_t>(1u << i);
+    if (focused) {
+        if (system_->is_snes()) {
+            const auto& map = settings_.snes_keys[port & 1u];
+            for (std::size_t i = 0; i < map.size(); ++i) {
+                if (is_key_down(map[i])) mask |= static_cast<std::uint16_t>(1u << i);
+            }
+        } else {
+            const auto& map = settings_.nes_keys[port & 1u];
+            for (std::size_t i = 0; i < map.size(); ++i) {
+                if (is_key_down(map[i])) mask |= static_cast<std::uint16_t>(1u << i);
+            }
         }
     }
-    if (port == 0) mask |= poll_joystick_mask(system_->is_snes());
+    if (port == 0 && (focused || settings_.background_input)) mask |= poll_joystick_mask(system_->is_snes());
     return mask;
 }
 
@@ -1858,20 +2085,28 @@ void MainFrame::draw_gameplay(wxDC& dc, const wxSize& size) {
         return;
     }
 
-    const int src_w = system_->width();
+    const int full_w = system_->width();
     const int full_h = system_->height();
-    const int crop = settings_.crop_overscan ? 8 : 0;
-    const int src_h = std::max(1, full_h - crop * 2);
+    const int crop_v = std::clamp(settings_.overscan_v, 0, 16);
+    const int crop_h = std::clamp(settings_.overscan_h, 0, 16);
+    const int src_w = std::max(1, full_w - crop_h * 2);
+    const int src_h = std::max(1, full_h - crop_v * 2);
     const auto pixels = system_->framebuffer();
 
-    const double logical_w = ((system_->is_snes() && src_w == 512) ? (src_w / 2.0) : static_cast<double>(src_w)) *
-                             (settings_.aspect_ratio ? (8.0 / 7.0) : 1.0);
-    double factor = std::max(0.05, std::min(size.x / logical_w, size.y / static_cast<double>(src_h)));
-    if (settings_.window_scale > 0) factor = std::min(factor, static_cast<double>(settings_.window_scale));
-    if (settings_.integer_scale && factor >= 1.0) factor = std::floor(factor);
-
-    const int draw_w = std::max(1, static_cast<int>(std::round(logical_w * factor)));
-    const int draw_h = std::max(1, static_cast<int>(std::round(src_h * factor)));
+    int draw_w = size.x;
+    int draw_h = size.y;
+    if (settings_.aspect_mode != 3) {
+        const double base_w = (system_->is_snes() && full_w == 512) ? (src_w / 2.0) : static_cast<double>(src_w);
+        double par = 1.0;
+        if (settings_.aspect_mode == 0) par = 8.0 / 7.0;
+        else if (settings_.aspect_mode == 1) par = (4.0 / 3.0) * (static_cast<double>(src_h) / base_w);
+        const double logical_w = base_w * par;
+        double factor = std::max(0.05, std::min(size.x / logical_w, size.y / static_cast<double>(src_h)));
+        if (settings_.window_scale > 0) factor = std::min(factor, static_cast<double>(settings_.window_scale));
+        if (settings_.integer_scale && factor >= 1.0) factor = std::floor(factor);
+        draw_w = std::max(1, static_cast<int>(std::round(logical_w * factor)));
+        draw_h = std::max(1, static_cast<int>(std::round(src_h * factor)));
+    }
     const int draw_x = (size.x - draw_w) / 2;
     const int draw_y = (size.y - draw_h) / 2;
     viewport_rect_ = {draw_x, draw_y, draw_w, draw_h};
@@ -1884,12 +2119,13 @@ void MainFrame::draw_gameplay(wxDC& dc, const wxSize& size) {
     if (draw_x > 0) dc.DrawRectangle(0, draw_y, draw_x, draw_h);
     if (draw_x + draw_w < size.x) dc.DrawRectangle(draw_x + draw_w, draw_y, size.x - (draw_x + draw_w), draw_h);
 
-    if (pixels.size() >= static_cast<std::size_t>(src_w) * full_h * 4u) {
-        if (frame_dirty_ || scaler_.cached_dst_w != draw_w || scaler_.cached_dst_h != draw_h) {
+    if (pixels.size() >= static_cast<std::size_t>(full_w) * full_h * 4u) {
+        if (frame_dirty_ || scaler_.cached_dst_w != draw_w || scaler_.cached_dst_h != draw_h ||
+            scaler_.cached_src_w != src_w || scaler_.cached_src_x0 != crop_h) {
             if (settings_.smooth_filter) {
-                scaler_.blit_bilinear(pixels, src_w, crop, src_h, draw_w, draw_h);
+                scaler_.blit_bilinear(pixels, full_w, crop_h, src_w, crop_v, src_h, draw_w, draw_h);
             } else {
-                scaler_.blit_nearest(pixels, src_w, crop, src_h, draw_w, draw_h);
+                scaler_.blit_nearest(pixels, full_w, crop_h, src_w, crop_v, src_h, draw_w, draw_h);
             }
             frame_dirty_ = false;
         }
@@ -2006,6 +2242,16 @@ void MainFrame::on_close(wxCloseEvent& ev) {
             ev.Veto();
             return;
         }
+    }
+    if (system_ && settings_.auto_resume_state && !tas_playback_ && !effective_rom_id_.empty()) {
+        std::error_code ec;
+        fs::create_directories(config_home_ / "states", ec);
+        write_battery_file(config_home_ / "states" / (effective_rom_id_ + ".auto.nsp"), system_->save_state());
+    }
+    if (!IsFullScreen() && !IsMaximized()) {
+        const auto sz = GetSize();
+        settings_.window_width = sz.x;
+        settings_.window_height = sz.y;
     }
     record_elapsed_playtime();
     settings_.save(settings_file_);

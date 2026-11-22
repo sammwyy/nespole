@@ -8,6 +8,17 @@
 #include <wx/rawbmp.h>
 #include <wx/settings.h>
 #include <wx/string.h>
+#include <wx/window.h>
+
+#ifdef __WXGTK__
+#include <dlfcn.h>
+#endif
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 #include <cctype>
 #include <cstdint>
@@ -102,6 +113,7 @@ inline wxBitmap bitmap_from_rgba_image(const RgbaImage& img) {
 struct FastScalerCache {
     wxBitmap bmp;
     std::vector<int> x_lut;
+    int cached_src_x0{-1};
     int cached_src_w{};
     int cached_dst_w{};
     int cached_dst_h{};
@@ -109,22 +121,24 @@ struct FastScalerCache {
     void clear() {
         bmp = wxBitmap();
         x_lut.clear();
+        cached_src_x0 = -1;
         cached_src_w = cached_dst_w = cached_dst_h = 0;
     }
 
-    const wxBitmap& blit_nearest(std::span<const std::uint8_t> rgba, int src_w, int src_y0, int src_h,
-                                 int dst_w, int dst_h) {
-        if (src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) return bmp;
+    const wxBitmap& blit_nearest(std::span<const std::uint8_t> rgba, int full_w, int src_x0, int src_w,
+                                 int src_y0, int src_h, int dst_w, int dst_h) {
+        if (full_w <= 0 || src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) return bmp;
         if (!bmp.IsOk() || cached_dst_w != dst_w || cached_dst_h != dst_h) {
             bmp = wxBitmap(dst_w, dst_h, 24);
             cached_dst_w = dst_w;
             cached_dst_h = dst_h;
         }
-        if (cached_src_w != src_w || static_cast<int>(x_lut.size()) != dst_w) {
+        if (cached_src_w != src_w || cached_src_x0 != src_x0 || static_cast<int>(x_lut.size()) != dst_w) {
+            cached_src_x0 = src_x0;
             cached_src_w = src_w;
             x_lut.resize(static_cast<std::size_t>(dst_w));
             for (int x = 0; x < dst_w; ++x) {
-                x_lut[static_cast<std::size_t>(x)] = (x * src_w / dst_w) * 4;
+                x_lut[static_cast<std::size_t>(x)] = (src_x0 + (x * src_w) / dst_w) * 4;
             }
         }
         wxNativePixelData data(bmp);
@@ -150,7 +164,7 @@ struct FastScalerCache {
             if (sy == prev_sy && prev_row_ptr && bpp > 0) {
                 std::memcpy(cur_ptr, prev_row_ptr, static_cast<std::size_t>(dst_w * bpp));
             } else {
-                const auto* src_row = rgba.data() + static_cast<std::size_t>(sy) * src_w * 4u;
+                const auto* src_row = rgba.data() + static_cast<std::size_t>(sy) * full_w * 4u;
                 for (int dx = 0; dx < dst_w; ++dx) {
                     const int off = lut[dx];
                     px.Red() = src_row[off + 0];
@@ -166,13 +180,19 @@ struct FastScalerCache {
         return bmp;
     }
 
-    const wxBitmap& blit_bilinear(std::span<const std::uint8_t> rgba, int src_w, int src_y0, int src_h,
-                                  int dst_w, int dst_h) {
-        if (src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) return bmp;
+    const wxBitmap& blit_nearest(std::span<const std::uint8_t> rgba, int src_w, int src_y0, int src_h,
+                                 int dst_w, int dst_h) {
+        return blit_nearest(rgba, src_w, 0, src_w, src_y0, src_h, dst_w, dst_h);
+    }
+
+    const wxBitmap& blit_bilinear(std::span<const std::uint8_t> rgba, int full_w, int src_x0, int src_w,
+                                  int src_y0, int src_h, int dst_w, int dst_h) {
+        if (full_w <= 0 || src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) return bmp;
         wxImage img(src_w, src_h, false);
         auto* rgb = img.GetData();
         for (int y = 0; y < src_h; ++y) {
-            const auto* s = rgba.data() + static_cast<std::size_t>(src_y0 + y) * src_w * 4u;
+            const auto* s = rgba.data() + static_cast<std::size_t>(src_y0 + y) * full_w * 4u +
+                            static_cast<std::size_t>(src_x0) * 4u;
             auto* d = rgb + static_cast<std::size_t>(y) * src_w * 3u;
             for (int x = 0; x < src_w; ++x) {
                 d[x * 3 + 0] = s[x * 4 + 0];
@@ -186,6 +206,44 @@ struct FastScalerCache {
         return bmp;
     }
 };
+
+inline void apply_native_os_theme(int theme_mode, wxWindow* win = nullptr) {
+    // theme_mode: 0 = System Default, 1 = Force Light, 2 = Force Dark
+#ifdef __WXGTK__
+    static int default_gtk_dark = -1;
+    using GetDefaultFn = void* (*)();
+    using GObjectGetFn = void (*)(void*, const char*, ...);
+    using GObjectSetFn = void (*)(void*, const char*, ...);
+    auto get_def = reinterpret_cast<GetDefaultFn>(dlsym(RTLD_DEFAULT, "gtk_settings_get_default"));
+    auto g_get = reinterpret_cast<GObjectGetFn>(dlsym(RTLD_DEFAULT, "g_object_get"));
+    auto g_set = reinterpret_cast<GObjectSetFn>(dlsym(RTLD_DEFAULT, "g_object_set"));
+    if (get_def && g_set) {
+        if (void* gs = get_def()) {
+            if (default_gtk_dark < 0 && g_get) {
+                int cur = 0;
+                g_get(gs, "gtk-application-prefer-dark-theme", &cur, nullptr);
+                default_gtk_dark = cur ? 1 : 0;
+            }
+            const int want = (theme_mode == 2) ? 1 : (theme_mode == 1) ? 0 : std::max(0, default_gtk_dark);
+            g_set(gs, "gtk-application-prefer-dark-theme", want, nullptr);
+        }
+    }
+    (void)win;
+#elif defined(_WIN32)
+    if (win && win->GetHandle()) {
+        if (HMODULE dwm = GetModuleHandleW(L"dwmapi.dll")) {
+            using DwmSetAttrFn = HRESULT (WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+            if (auto fn = reinterpret_cast<DwmSetAttrFn>(GetProcAddress(dwm, "DwmSetWindowAttribute"))) {
+                BOOL dark = (theme_mode == 2) ? TRUE : FALSE;
+                fn(static_cast<HWND>(win->GetHandle()), 20 , &dark, sizeof(dark));
+            }
+        }
+    }
+#else
+    (void)theme_mode;
+    (void)win;
+#endif
+}
 
 inline wxColour argb_colour(std::uint32_t argb) {
     return wxColour(

@@ -59,20 +59,21 @@ private:
     wxNotebook* tabs_{};
 
     // Video controls
-    wxCheckBox* cb_aspect_{};
-    wxCheckBox* cb_integer_{};
-    wxCheckBox* cb_crop_{};
-    wxCheckBox* cb_smooth_{};
+    wxChoice* ch_aspect_mode_{};
     wxChoice* ch_scale_{};
+    wxSpinCtrl* sp_overscan_v_{};
+    wxSpinCtrl* sp_overscan_h_{};
+    wxCheckBox* cb_integer_{};
+    wxCheckBox* cb_smooth_{};
     wxCheckBox* cb_bg_layer_{};
     wxCheckBox* cb_spr_layer_{};
     wxCheckBox* cb_hud_{};
-    wxCheckBox* cb_statusbar_{};
 
     // Input controls
     wxChoice* ch_input_profile_{};
     wxPanel* input_grid_panel_{};
     wxCheckBox* cb_joystick_{};
+    wxCheckBox* cb_bg_input_{};
     wxButton* btn_hk_pause_{};
     wxButton* btn_hk_ff_{};
     wxButton* btn_hk_save_{};
@@ -91,6 +92,7 @@ private:
     wxSlider* sl_turbo_{};
     wxSpinCtrl* sp_slot_{};
     wxCheckBox* cb_pause_blur_{};
+    wxCheckBox* cb_auto_resume_{};
     wxCheckBox* cb_dmc_dup_{};
     wxCheckBox* cb_oam_decay_{};
     wxCheckBox* cb_ppu_2000_glitch_{};
@@ -100,7 +102,12 @@ private:
     wxListBox* lb_folders_{};
     wxTextCtrl* txt_bios_{};
 
-    // Library controls
+    // Interface & Library controls
+    wxChoice* ch_theme_mode_{};
+    wxCheckBox* cb_show_toolbar_{};
+    wxCheckBox* cb_hide_tb_ingame_{};
+    wxCheckBox* cb_statusbar_{};
+    wxCheckBox* cb_remember_size_{};
     wxChoice* ch_gallery_mode_{};
     wxChoice* ch_card_zoom_{};
     wxCheckBox* cb_online_covers_{};
