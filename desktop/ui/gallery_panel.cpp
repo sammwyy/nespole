@@ -1,12 +1,15 @@
 #include "ui/gallery_panel.hpp"
 #include "ui/wx_helpers.hpp"
 
+#include <wx/clipbrd.h>
 #include <wx/dcbuffer.h>
 #include <wx/dcmemory.h>
 #include <wx/menu.h>
+#include <wx/msgdlg.h>
 #include <wx/settings.h>
 #include <wx/sizer.h>
 #include <wx/statbox.h>
+#include <wx/utils.h>
 
 #include <algorithm>
 #include <cmath>
@@ -48,9 +51,10 @@ class GalleryGridCanvas final : public wxScrolledWindow {
 public:
     explicit GalleryGridCanvas(wxWindow* parent, GalleryPanel& owner)
         : wxScrolledWindow(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize,
-                           wxVSCROLL | wxFULL_REPAINT_ON_RESIZE | wxWANTS_CHARS | wxBORDER_THEME),
+                           wxFULL_REPAINT_ON_RESIZE | wxWANTS_CHARS | wxBORDER_THEME),
           owner_(owner) {
         SetBackgroundStyle(wxBG_STYLE_PAINT);
+        ShowScrollbars(wxSHOW_SB_NEVER, wxSHOW_SB_NEVER);
         SetScrollRate(0, 24);
 
         Bind(wxEVT_PAINT, &GalleryGridCanvas::OnPaint, this);
@@ -64,9 +68,18 @@ public:
     void update_virtual_height() {
         const auto m = metrics();
         const int count = static_cast<int>(owner_.filtered_indices().size());
-        const int rows = count == 0 ? 1 : (count + m.cols - 1) / m.cols;
+        const auto sz = GetClientSize();
+        if (count == 0) {
+            ShowScrollbars(wxSHOW_SB_NEVER, wxSHOW_SB_NEVER);
+            SetVirtualSize(0, 0);
+            Refresh(false);
+            return;
+        }
+        const int rows = (count + m.cols - 1) / m.cols;
         const int total_h = m.pad * 2 + rows * (m.card_h + m.gap);
-        SetVirtualSize(GetClientSize().x, std::max(total_h, GetClientSize().y));
+        const bool need_v = total_h > sz.y;
+        ShowScrollbars(wxSHOW_SB_NEVER, need_v ? wxSHOW_SB_DEFAULT : wxSHOW_SB_NEVER);
+        SetVirtualSize(sz.x, need_v ? total_h : 0);
         Refresh(false);
     }
 
@@ -117,10 +130,12 @@ private:
 
     void OnRightUp(wxMouseEvent& ev) {
         const int idx = hit_test(ev.GetPosition());
+        const wxPoint panel_pt = owner_.ScreenToClient(ClientToScreen(ev.GetPosition()));
         if (idx >= 0) {
             owner_.select_filtered_index(static_cast<std::size_t>(idx));
-            owner_.show_context_menu_for(static_cast<std::size_t>(idx),
-                                         owner_.ScreenToClient(ClientToScreen(ev.GetPosition())));
+            owner_.show_context_menu_for(static_cast<std::size_t>(idx), panel_pt);
+        } else {
+            owner_.show_empty_context_menu(panel_pt);
         }
     }
 
@@ -273,8 +288,22 @@ GalleryPanel::GalleryPanel(wxWindow* parent, nespole::gui::CoverLoader& cover_lo
 
     grid_canvas_ = new GalleryGridCanvas(browser_book_, *this);
 
+    empty_panel_ = new wxPanel(browser_book_, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxBORDER_THEME);
+    auto* empty_sizer = new wxBoxSizer(wxVERTICAL);
+    empty_sizer->AddStretchSpacer(1);
+    auto* empty_lbl = new wxStaticText(empty_panel_, wxID_ANY,
+        "No cartridges in view.\nUse File > Open Cartridge (Ctrl+O) or Add Folder to populate your library.",
+        wxDefaultPosition, wxDefaultSize, wxALIGN_CENTRE_HORIZONTAL);
+    empty_sizer->Add(empty_lbl, 0, wxALIGN_CENTER_HORIZONTAL | wxALL, 20);
+    empty_sizer->AddStretchSpacer(1);
+    empty_panel_->SetSizer(empty_sizer);
+    empty_panel_->Bind(wxEVT_RIGHT_UP, [this](wxMouseEvent& ev) {
+        show_empty_context_menu(ScreenToClient(empty_panel_->ClientToScreen(ev.GetPosition())));
+    });
+
     browser_book_->AddPage(list_view_, "Table");
     browser_book_->AddPage(grid_canvas_, "Covers");
+    browser_book_->AddPage(empty_panel_, "Empty");
 
     // Right Inspector Panel
     inspector_panel_ = new wxPanel(splitter_, wxID_ANY);
@@ -345,6 +374,15 @@ GalleryPanel::GalleryPanel(wxWindow* parent, nespole::gui::CoverLoader& cover_lo
                                   ScreenToClient(list_view_->ClientToScreen(ev.GetPoint())));
         }
     });
+    list_view_->Bind(wxEVT_RIGHT_UP, [this](wxMouseEvent& ev) {
+        int flags = 0;
+        const long hit = list_view_->HitTest(ev.GetPosition(), flags);
+        if (hit < 0) {
+            show_empty_context_menu(ScreenToClient(list_view_->ClientToScreen(ev.GetPosition())));
+        } else {
+            ev.Skip();
+        }
+    });
     list_view_->Bind(wxEVT_LIST_COL_CLICK, [this](wxListEvent& ev) {
         const int col = ev.GetColumn();
         if (col < 0) return;
@@ -384,11 +422,34 @@ void GalleryPanel::set_games(std::vector<LibraryGame> games, GalleryViewMode mod
     request_missing_covers();
 }
 
+void GalleryPanel::update_browser_page() {
+    if (filtered_indices_.empty()) {
+        browser_book_->SetSelection(2);
+    } else {
+        browser_book_->SetSelection(mode_ == GalleryViewMode::ListView ? 0 : 1);
+    }
+    if (mode_ == GalleryViewMode::GridCards) grid_canvas_->update_virtual_height();
+    Layout();
+}
+
 void GalleryPanel::set_view_mode(GalleryViewMode mode) {
     mode_ = mode;
     view_choice_->SetSelection(mode_ == GalleryViewMode::ListView ? 0 : 1);
-    browser_book_->SetSelection(mode_ == GalleryViewMode::ListView ? 0 : 1);
-    if (mode_ == GalleryViewMode::GridCards) grid_canvas_->update_virtual_height();
+    update_browser_page();
+}
+
+void GalleryPanel::set_inspector_visible(bool visible) {
+    show_inspector_ = visible;
+    if (visible) {
+        if (!splitter_->IsSplit()) {
+            inspector_panel_->Show(true);
+            splitter_->SplitVertically(browser_book_, inspector_panel_, -275);
+        }
+    } else {
+        if (splitter_->IsSplit()) {
+            splitter_->Unsplit(inspector_panel_);
+        }
+    }
     Layout();
 }
 
@@ -530,7 +591,7 @@ void GalleryPanel::apply_filter() {
 
     summary_label_->SetLabel(wxString::Format("%zu / %zu ROMs", filtered_indices_.size(), games_.size()));
     rebuild_list_view();
-    grid_canvas_->update_virtual_height();
+    update_browser_page();
 
     std::optional<std::size_t> next_sel;
     if (!prev_rom_id.empty()) {
@@ -568,29 +629,67 @@ void GalleryPanel::activate_filtered_index(std::size_t filtered_pos) {
     if (callbacks_.on_launch_rom) callbacks_.on_launch_rom(g.path);
 }
 
+void GalleryPanel::show_empty_context_menu(const wxPoint& pos_in_panel) {
+    enum {
+        CtxOpen = 1,
+        CtxAddFolder,
+        CtxToggleInspector,
+    };
+    wxMenu menu;
+    menu.Append(CtxOpen, "Open Cartridge...\tCtrl+O");
+    menu.Append(CtxAddFolder, "Add ROM Folder...");
+    menu.AppendSeparator();
+    menu.AppendCheckItem(CtxToggleInspector, "Show Cartridge Inspector Sidebar");
+    menu.Check(CtxToggleInspector, show_inspector_);
+
+    const int cmd = GetPopupMenuSelectionFromUser(menu, pos_in_panel);
+    if (cmd == CtxOpen && callbacks_.on_open_file_dialog) callbacks_.on_open_file_dialog();
+    else if (cmd == CtxAddFolder && callbacks_.on_add_folder_dialog) callbacks_.on_add_folder_dialog();
+    else if (cmd == CtxToggleInspector) {
+        set_inspector_visible(!show_inspector_);
+        if (callbacks_.on_inspector_toggled) callbacks_.on_inspector_toggled(show_inspector_);
+    }
+}
+
 void GalleryPanel::show_context_menu_for(std::size_t filtered_pos, const wxPoint& pos_in_panel) {
     if (filtered_pos >= filtered_indices_.size()) return;
     const auto game = games_[filtered_indices_[filtered_pos]];
 
     enum {
         CtxPlay = 1,
+        CtxPlayDebug,
         CtxFavorite,
         CtxCheats,
         CtxMods,
         CtxExtract,
+        CtxOpenDir,
+        CtxCopyPath,
+        CtxProps,
+        CtxToggleInspector,
     };
     wxMenu menu;
     menu.Append(CtxPlay, "Play Cartridge");
-    menu.Append(CtxFavorite, game.favorite ? "Remove from Favorites" : "Mark as Favorite");
+    menu.Append(CtxPlayDebug, "Launch Paused in CPU Debugger");
     menu.AppendSeparator();
+    menu.Append(CtxFavorite, game.favorite ? "Remove from Favorites" : "Mark as Favorite");
     menu.Append(CtxCheats, "Cheats && Notes...");
-    menu.Append(CtxMods, "ROM Patches / Mods...");
-    menu.Append(CtxExtract, "Disassemble && Extract...");
+    menu.Append(CtxMods, "ROM Patches / Mods (IPS/BPS/UPS)...");
+    menu.Append(CtxExtract, "Disassemble && Extract Assets...");
+    menu.AppendSeparator();
+    menu.Append(CtxOpenDir, "Open Containing Folder");
+    menu.Append(CtxCopyPath, "Copy Full File Path");
+    menu.Append(CtxProps, "Cartridge Properties...");
+    menu.AppendSeparator();
+    menu.AppendCheckItem(CtxToggleInspector, "Show Cartridge Inspector Sidebar");
+    menu.Check(CtxToggleInspector, show_inspector_);
 
     const int cmd = GetPopupMenuSelectionFromUser(menu, pos_in_panel);
     switch (cmd) {
     case CtxPlay:
         if (callbacks_.on_launch_rom) callbacks_.on_launch_rom(game.path);
+        break;
+    case CtxPlayDebug:
+        if (callbacks_.on_launch_rom_debug) callbacks_.on_launch_rom_debug(game.path);
         break;
     case CtxFavorite:
         if (callbacks_.on_toggle_favorite) callbacks_.on_toggle_favorite(game);
@@ -603,6 +702,35 @@ void GalleryPanel::show_context_menu_for(std::size_t filtered_pos, const wxPoint
         break;
     case CtxExtract:
         if (callbacks_.on_extract_rom) callbacks_.on_extract_rom(game);
+        break;
+    case CtxOpenDir:
+        wxLaunchDefaultApplication(wx_from_path(game.path.parent_path()));
+        break;
+    case CtxCopyPath:
+        if (wxTheClipboard->Open()) {
+            wxTheClipboard->SetData(new wxTextDataObject(wx_from_path(game.path)));
+            wxTheClipboard->Close();
+        }
+        break;
+    case CtxProps: {
+        const auto badge = gui::console_badge(game.cover_system);
+        const wxString info = wxString::Format(
+            "Title: %s\nFile: %s\nSystem: %s\nHardware: %s\nSize: %zu bytes (%zu KiB)\nROM ID: %s\nPlay Time: %s\n\nLocation:\n%s",
+            wx_utf8(game.title),
+            wx_utf8(game.filename),
+            wx_utf8(badge.label),
+            wx_utf8(game.mapper_label),
+            game.size_bytes,
+            std::max<std::size_t>(1, game.size_bytes / 1024),
+            wx_utf8(game.rom_id),
+            wx_utf8(format_duration_short(game.play_seconds)),
+            wx_from_path(game.path));
+        wxMessageBox(info, "Cartridge Properties", wxOK | wxICON_INFORMATION, this);
+        break;
+    }
+    case CtxToggleInspector:
+        set_inspector_visible(!show_inspector_);
+        if (callbacks_.on_inspector_toggled) callbacks_.on_inspector_toggled(show_inspector_);
         break;
     default:
         break;

@@ -110,6 +110,7 @@ enum MenuId {
     IdOptEmulation,
     IdOptDirectories,
     IdOptInterface,
+    IdOptLibrary,
     IdAutoResumeToggle,
     IdAspectBase,
     IdAspectLast = IdAspectBase + 3,
@@ -121,6 +122,9 @@ enum MenuId {
     IdQuickBgLayer,
     IdQuickSprLayer,
     IdQuickHud,
+    IdInputOverlayOff,
+    IdInputOverlayP1,
+    IdInputOverlayP1P2,
     IdQuickMute,
     IdVol25,
     IdVol50,
@@ -131,6 +135,7 @@ enum MenuId {
     IdShowToolbar,
     IdHideToolbarInGame,
     IdShowStatusBar,
+    IdShowRomSidebar,
     IdViewGrid,
     IdViewList,
     IdThemeSystem,
@@ -194,6 +199,7 @@ public:
     bool open_rom(const fs::path& file, const std::vector<fs::path>& cli_patches = {});
     void close_to_gallery();
     void draw_gameplay(wxDC& dc, const wxSize& size);
+    void draw_controller_overlay(wxDC& dc, const wxSize& size) const;
     void handle_key(int key, bool down);
     void handle_tablet_mouse(const wxPoint& pt, const wxSize& view_size, bool touching, bool click, bool right_down = false);
     void clear_keys();
@@ -311,6 +317,8 @@ private:
     wxBitmap screen_bmp_;
     FastScalerCache scaler_;
     wxRect viewport_rect_{0, 0, 256, 240};
+    std::array<std::uint16_t, 2> active_pad_mask_{};
+    int cached_toolbar_style_{-1};
     bool frame_dirty_{true};
     float last_frame_ms_{};
     std::unordered_map<int, bool> keys_down_;
@@ -497,6 +505,15 @@ void MainFrame::create_layout() {
 
     GalleryPanel::Callbacks cb;
     cb.on_launch_rom = [this](const fs::path& p) { open_rom(p); };
+    cb.on_launch_rom_debug = [this](const fs::path& p) {
+        if (open_rom(p)) {
+            set_paused(true);
+            ensure_tool_windows();
+            cpu_debug_win_->refresh_view();
+            cpu_debug_win_->Show();
+            cpu_debug_win_->Raise();
+        }
+    };
     cb.on_open_file_dialog = [this] { prompt_open_rom(); };
     cb.on_add_folder_dialog = [this] { prompt_add_folder(); };
     cb.on_toggle_favorite = [this](const LibraryGame& g) {
@@ -521,8 +538,14 @@ void MainFrame::create_layout() {
         settings_.save(settings_file_);
         sync_menu_checks();
     };
+    cb.on_inspector_toggled = [this](bool vis) {
+        settings_.show_rom_sidebar = vis;
+        settings_.save(settings_file_);
+        sync_menu_checks();
+    };
 
     gallery_panel_ = new GalleryPanel(view_stack_, cover_loader_, std::move(cb));
+    gallery_panel_->set_inspector_visible(settings_.show_rom_sidebar);
     gameplay_canvas_ = new GameplayCanvas(*this);
 
     view_stack_->AddPage(gallery_panel_, "Gallery");
@@ -702,6 +725,11 @@ void MainFrame::create_menus() {
     video_menu->AppendCheckItem(IdQuickBgLayer, "Show &Background Layer");
     video_menu->AppendCheckItem(IdQuickSprLayer, "Show &Sprite Layer");
     video_menu->AppendCheckItem(IdQuickHud, "Show On-Screen &Telemetry HUD");
+    auto* inp_ov_sub = new wxMenu;
+    inp_ov_sub->AppendRadioItem(IdInputOverlayOff, "Off");
+    inp_ov_sub->AppendRadioItem(IdInputOverlayP1, "Port 1 Controller");
+    inp_ov_sub->AppendRadioItem(IdInputOverlayP1P2, "Port 1 && Port 2 Controllers");
+    video_menu->AppendSubMenu(inp_ov_sub, "Controller &Input Overlay");
     video_menu->AppendSeparator();
     video_menu->Append(IdOptRender, "&Video Settings...");
 
@@ -727,6 +755,7 @@ void MainFrame::create_menus() {
     view_menu->AppendSeparator();
     view_menu->AppendRadioItem(IdViewList, "Library: &Table View");
     view_menu->AppendRadioItem(IdViewGrid, "Library: &Cover Grid View");
+    view_menu->AppendCheckItem(IdShowRomSidebar, "Library: Show Cartridge &Inspector Sidebar");
     view_menu->AppendSeparator();
     auto* theme_sub = new wxMenu;
     theme_sub->AppendRadioItem(IdThemeSystem, "&System Default");
@@ -734,8 +763,9 @@ void MainFrame::create_menus() {
     theme_sub->AppendRadioItem(IdThemeDark, "&Dark Appearance");
     view_menu->AppendSubMenu(theme_sub, "&Appearance (GTK / OS Theme)");
     view_menu->AppendSeparator();
+    view_menu->Append(IdOptInterface, "&Interface && Theme Settings...");
+    view_menu->Append(IdOptLibrary, "&Library Settings...");
     view_menu->Append(IdOptDirectories, "ROM &Directories && BIOS...");
-    view_menu->Append(IdOptInterface, "&Interface && Library Settings...");
 
     auto* tools_menu = new wxMenu;
     tools_menu->Append(IdToolCpuDebugger, "&CPU Debugger && Stack...\tF9");
@@ -856,6 +886,7 @@ void MainFrame::create_menus() {
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { open_settings(SettingsCategory::Emulation); }, IdOptEmulation);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { open_settings(SettingsCategory::Directories); }, IdOptDirectories);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { open_settings(SettingsCategory::Interface); }, IdOptInterface);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { open_settings(SettingsCategory::Library); }, IdOptLibrary);
 
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
         const bool next_fs = !IsFullScreen();
@@ -891,6 +922,9 @@ void MainFrame::create_menus() {
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.show_background = e.IsChecked(); on_settings_changed(false); }, IdQuickBgLayer);
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.show_sprites = e.IsChecked(); on_settings_changed(false); }, IdQuickSprLayer);
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.show_hud = e.IsChecked(); on_settings_changed(false); }, IdQuickHud);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.input_overlay_mode = 0; on_settings_changed(false); }, IdInputOverlayOff);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.input_overlay_mode = 1; on_settings_changed(false); }, IdInputOverlayP1);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.input_overlay_mode = 2; on_settings_changed(false); }, IdInputOverlayP1P2);
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.mute = e.IsChecked(); on_settings_changed(false); }, IdQuickMute);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.volume = 0.25; settings_.mute = false; on_settings_changed(false); }, IdVol25);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.volume = 0.50; settings_.mute = false; on_settings_changed(false); }, IdVol50);
@@ -916,6 +950,10 @@ void MainFrame::create_menus() {
         settings_.show_statusbar = e.IsChecked();
         on_settings_changed(false);
     }, IdShowStatusBar);
+    Bind(wxEVT_MENU, [this](wxCommandEvent& e) {
+        settings_.show_rom_sidebar = e.IsChecked();
+        on_settings_changed(false);
+    }, IdShowRomSidebar);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.gallery_mode = GalleryViewMode::GridCards; on_settings_changed(false); }, IdViewGrid);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.gallery_mode = GalleryViewMode::ListView; on_settings_changed(false); }, IdViewList);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.theme_mode = 0; apply_theme(); on_settings_changed(false); }, IdThemeSystem);
@@ -1029,7 +1067,17 @@ void MainFrame::create_menus() {
 }
 
 void MainFrame::create_toolbar() {
-    tool_bar_ = CreateToolBar(wxTB_HORIZONTAL | wxTB_FLAT | wxTB_TEXT);
+    if (tool_bar_) {
+        SetToolBar(nullptr);
+        tool_bar_->Destroy();
+        tool_bar_ = nullptr;
+    }
+    long tb_flags = wxTB_HORIZONTAL | wxTB_FLAT;
+    if (settings_.toolbar_style == 0) tb_flags |= wxTB_TEXT;
+    else if (settings_.toolbar_style == 2) tb_flags |= wxTB_TEXT | wxTB_NOICONS;
+    cached_toolbar_style_ = settings_.toolbar_style;
+
+    tool_bar_ = CreateToolBar(tb_flags);
     const auto ic = [](icons::Id id) { return icons::toolbar_bitmap(id); };
 
     tool_bar_->AddTool(IdOpenRom, "Open", ic(icons::Id::Open), "Open Cartridge, Disk, or NSF (Ctrl+O)");
@@ -1087,7 +1135,7 @@ void MainFrame::update_toolbar_visibility() {
 }
 
 void MainFrame::apply_theme() {
-    apply_native_os_theme(settings_.theme_mode, this);
+    apply_native_os_theme(settings_.theme_mode, settings_.custom_gtk_theme, this);
     if (settings_win_) {
         for (wxFrame* w : {static_cast<wxFrame*>(settings_win_), static_cast<wxFrame*>(cpu_debug_win_),
                            static_cast<wxFrame*>(mem_debug_win_), static_cast<wxFrame*>(ppu_debug_win_),
@@ -1095,12 +1143,16 @@ void MainFrame::apply_theme() {
                            static_cast<wxFrame*>(mods_win_), static_cast<wxFrame*>(tas_win_),
                            static_cast<wxFrame*>(extractor_win_)}) {
             if (w) {
-                apply_native_os_theme(settings_.theme_mode, w);
+                apply_native_os_theme(settings_.theme_mode, settings_.custom_gtk_theme, w);
                 w->Refresh();
             }
         }
     }
-    rebuild_toolbar_icons();
+    if (cached_toolbar_style_ != settings_.toolbar_style) {
+        create_toolbar();
+    } else {
+        rebuild_toolbar_icons();
+    }
     if (gallery_panel_) gallery_panel_->Refresh();
     Refresh();
 }
@@ -1150,6 +1202,7 @@ void MainFrame::on_settings_changed(bool rescan_library) {
     if (GetStatusBar()) GetStatusBar()->Show(settings_.show_statusbar);
     update_toolbar_visibility();
     gallery_panel_->set_view_mode(settings_.gallery_mode);
+    gallery_panel_->set_inspector_visible(settings_.show_rom_sidebar);
     gallery_panel_->set_card_zoom(settings_.card_zoom);
     if (rescan_library) scan_library();
     if (settings_win_ && settings_win_->IsShown()) settings_win_->refresh_from_settings();
@@ -1202,12 +1255,16 @@ void MainFrame::sync_menu_checks() {
     menu_bar_->Check(IdQuickBgLayer, settings_.show_background);
     menu_bar_->Check(IdQuickSprLayer, settings_.show_sprites);
     menu_bar_->Check(IdQuickHud, settings_.show_hud);
+    menu_bar_->Check(IdInputOverlayOff, settings_.input_overlay_mode == 0);
+    menu_bar_->Check(IdInputOverlayP1, settings_.input_overlay_mode == 1);
+    menu_bar_->Check(IdInputOverlayP1P2, settings_.input_overlay_mode == 2);
     menu_bar_->Check(IdQuickMute, settings_.mute);
     for (int c = 0; c < 5; ++c)
         menu_bar_->Check(IdNesChBase + c, (settings_.nes_channel_mute & (1u << c)) == 0);
     menu_bar_->Check(IdShowToolbar, settings_.show_toolbar);
     menu_bar_->Check(IdHideToolbarInGame, settings_.hide_toolbar_in_game);
     menu_bar_->Check(IdShowStatusBar, settings_.show_statusbar);
+    menu_bar_->Check(IdShowRomSidebar, settings_.show_rom_sidebar);
     menu_bar_->Check(IdViewGrid, settings_.gallery_mode == GalleryViewMode::GridCards);
     menu_bar_->Check(IdViewList, settings_.gallery_mode == GalleryViewMode::ListView);
     menu_bar_->Check(IdThemeSystem, settings_.theme_mode == 0);
@@ -1471,6 +1528,11 @@ bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_
 
 void MainFrame::close_to_gallery() {
     if (!system_) return;
+    if (settings_.confirm_close_game) {
+        const int res = wxMessageBox("Close the running game and return to the ROM library?",
+                                     "Close Game", wxYES_NO | wxICON_QUESTION, this);
+        if (res != wxYES) return;
+    }
     if (!save_battery(true)) return;
     if (settings_.auto_resume_state && !tas_playback_ && !effective_rom_id_.empty()) {
         std::error_code ec;
@@ -1987,8 +2049,10 @@ void MainFrame::step_emulation_slice(double elapsed) {
     system_->set_video_layers(settings_.show_background, settings_.show_sprites);
 
     if (!tas_playback_) {
-        system_->set_input(0, compute_input_mask(0));
-        system_->set_input(1, compute_input_mask(1));
+        active_pad_mask_[0] = compute_input_mask(0);
+        active_pad_mask_[1] = compute_input_mask(1);
+        system_->set_input(0, active_pad_mask_[0]);
+        system_->set_input(1, active_pad_mask_[1]);
         std::uint8_t arcade = 0;
         if (is_key_down('5')) arcade |= ArcadeCoin1;
         if (is_key_down('6')) arcade |= ArcadeCoin2;
@@ -1997,6 +2061,10 @@ void MainFrame::step_emulation_slice(double elapsed) {
         if (auto* nes_sys = dynamic_cast<nes::Nes*>(system_.get())) {
             nes_sys->controllers().set_famicom_mic(is_key_down('M'));
         }
+    } else if (tas_playback_->position() > 0 && tas_playback_->position() <= tas_playback_->movie().frame_count()) {
+        const auto btns = tas_playback_->movie().frame_buttons(tas_playback_->position() - 1);
+        active_pad_mask_[0] = btns[0];
+        active_pad_mask_[1] = btns[1];
     }
 
     frame_accum_ += std::min(elapsed, 0.05) * system_->frame_rate() * (active_speed / 100.0);
@@ -2156,6 +2224,10 @@ void MainFrame::draw_gameplay(wxDC& dc, const wxSize& size) {
             d.scanline, d.dot, static_cast<unsigned long long>(d.frames)), 16, 54);
     }
 
+    if (settings_.input_overlay_mode > 0) {
+        draw_controller_overlay(dc, size);
+    }
+
     if (Clock::now() < toast_until_ && !toast_text_.empty()) {
         const auto str = wx_utf8(toast_text_);
         dc.SetFont(GetFont());
@@ -2166,6 +2238,85 @@ void MainFrame::draw_gameplay(wxDC& dc, const wxSize& size) {
         dc.DrawRectangle(box);
         dc.SetTextForeground(*wxWHITE);
         dc.DrawText(str, box.x + 10, box.y + 6);
+    }
+}
+
+void MainFrame::draw_controller_overlay(wxDC& dc, const wxSize& size) const {
+    if (!system_) return;
+    const bool snes = system_->is_snes();
+    const int pads = std::clamp(settings_.input_overlay_mode, 1, 2);
+    const int pad_w = snes ? 116 : 98;
+    const int pad_h = snes ? 46 : 38;
+    const int gap = 8;
+    const int total_w = pads * pad_w + (pads - 1) * gap;
+    const int margin = 12;
+
+    int base_x = margin;
+    int base_y = size.y - pad_h - margin;
+    switch (settings_.input_overlay_corner) {
+    case 1: base_x = size.x - total_w - margin; base_y = size.y - pad_h - margin; break;
+    case 2: base_x = margin; base_y = settings_.show_hud ? 86 : margin; break;
+    case 3: base_x = size.x - total_w - margin; base_y = margin; break;
+    default: break;
+    }
+
+    const wxColour shell_bg(24, 26, 30);
+    const wxColour shell_border(105, 110, 120);
+    const wxColour idle_btn(58, 62, 70);
+    const wxColour active_red(235, 58, 58);
+    const wxColour active_gold(245, 196, 66);
+
+    for (int p = 0; p < pads; ++p) {
+        const std::uint16_t m = active_pad_mask_[static_cast<std::size_t>(p)];
+        const int x0 = base_x + p * (pad_w + gap);
+        const int y0 = base_y;
+
+        // Controller chassis
+        dc.SetBrush(wxBrush(shell_bg));
+        dc.SetPen(wxPen(shell_border, 1));
+        dc.DrawRectangle(x0, y0, pad_w, pad_h);
+
+        auto draw_box = [&](int rx, int ry, int rw, int rh, bool down, bool alt_col = false) {
+            dc.SetBrush(wxBrush(down ? (alt_col ? active_gold : active_red) : idle_btn));
+            dc.SetPen(*wxTRANSPARENT_PEN);
+            dc.DrawRectangle(x0 + rx, y0 + ry, rw, rh);
+        };
+
+        if (!snes) {
+            // NES bits: 0=A, 1=B, 2=Select, 3=Start, 4=Up, 5=Down, 6=Left, 7=Right
+            const int dx = 10, dy = 8;
+            draw_box(dx + 7, dy + 0, 7, 7, (m & (1u << 4)) != 0, true);  // Up
+            draw_box(dx + 7, dy + 14, 7, 7, (m & (1u << 5)) != 0, true); // Down
+            draw_box(dx + 0, dy + 7, 7, 7, (m & (1u << 6)) != 0, true);  // Left
+            draw_box(dx + 14, dy + 7, 7, 7, (m & (1u << 7)) != 0, true); // Right
+            draw_box(dx + 7, dy + 7, 7, 7, false);                       // D-pad center
+
+            draw_box(38, 22, 9, 4, (m & (1u << 2)) != 0);                // Select
+            draw_box(50, 22, 9, 4, (m & (1u << 3)) != 0);                // Start
+
+            draw_box(66, 16, 10, 10, (m & (1u << 1)) != 0);              // B
+            draw_box(80, 16, 10, 10, (m & (1u << 0)) != 0);              // A
+        } else {
+            // SNES bits: 0=B, 1=Y, 2=Select, 3=Start, 4=Up, 5=Down, 6=Left, 7=Right, 8=A, 9=X, 10=L, 11=R
+            draw_box(6, 2, 22, 4, (m & (1u << 10)) != 0, true);          // L
+            draw_box(pad_w - 28, 2, 22, 4, (m & (1u << 11)) != 0, true); // R
+
+            const int dx = 10, dy = 14;
+            draw_box(dx + 7, dy + 0, 7, 7, (m & (1u << 4)) != 0, true);  // Up
+            draw_box(dx + 7, dy + 14, 7, 7, (m & (1u << 5)) != 0, true); // Down
+            draw_box(dx + 0, dy + 7, 7, 7, (m & (1u << 6)) != 0, true);  // Left
+            draw_box(dx + 14, dy + 7, 7, 7, (m & (1u << 7)) != 0, true); // Right
+            draw_box(dx + 7, dy + 7, 7, 7, false);
+
+            draw_box(42, 28, 10, 4, (m & (1u << 2)) != 0);               // Select
+            draw_box(56, 28, 10, 4, (m & (1u << 3)) != 0);               // Start
+
+            // Diamond X / Y / B / A
+            draw_box(86, 12, 8, 8, (m & (1u << 9)) != 0);                // X (top)
+            draw_box(77, 21, 8, 8, (m & (1u << 1)) != 0);                // Y (left)
+            draw_box(95, 21, 8, 8, (m & (1u << 8)) != 0);                // A (right)
+            draw_box(86, 30, 8, 8, (m & (1u << 0)) != 0);                // B (bottom)
+        }
     }
 }
 

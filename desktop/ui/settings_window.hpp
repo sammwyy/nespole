@@ -15,17 +15,20 @@
 
 #include <array>
 #include <functional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace nespole::desktop {
 
 enum class SettingsCategory : int {
     Render = 0,
-    Input = 1,
-    Audio = 2,
+    Audio = 1,
+    Input = 2,
     Emulation = 3,
-    Directories = 4,
-    Interface = 5,
+    Interface = 4,
+    Library = 5,
+    Directories = 6,
 };
 
 SettingsCategory parse_settings_category(std::string_view name);
@@ -41,11 +44,12 @@ public:
 
 private:
     wxPanel* build_render_page(wxWindow* parent);
-    wxPanel* build_input_page(wxWindow* parent);
     wxPanel* build_audio_page(wxWindow* parent);
+    wxPanel* build_input_page(wxWindow* parent);
     wxPanel* build_emulation_page(wxWindow* parent);
-    wxPanel* build_directories_page(wxWindow* parent);
     wxPanel* build_interface_page(wxWindow* parent);
+    wxPanel* build_library_page(wxWindow* parent);
+    wxPanel* build_directories_page(wxWindow* parent);
 
     void refresh_input_buttons();
     void refresh_directories_list();
@@ -55,10 +59,10 @@ private:
     DesktopSettings& settings_;
     ChangeCallback on_change_;
     bool syncing_{};
+    std::vector<std::string> gtk_themes_;
 
     wxNotebook* tabs_{};
 
-    // Video controls
     wxChoice* ch_aspect_mode_{};
     wxChoice* ch_scale_{};
     wxSpinCtrl* sp_overscan_v_{};
@@ -68,8 +72,14 @@ private:
     wxCheckBox* cb_bg_layer_{};
     wxCheckBox* cb_spr_layer_{};
     wxCheckBox* cb_hud_{};
+    wxChoice* ch_input_overlay_{};
+    wxChoice* ch_input_corner_{};
 
-    // Input controls
+    wxCheckBox* cb_mute_{};
+    wxSlider* sl_volume_{};
+    std::array<wxCheckBox*, 5> cb_nes_ch_{};
+    std::array<wxCheckBox*, 8> cb_snes_ch_{};
+
     wxChoice* ch_input_profile_{};
     wxPanel* input_grid_panel_{};
     wxCheckBox* cb_joystick_{};
@@ -80,38 +90,34 @@ private:
     wxButton* btn_hk_load_{};
     wxButton* btn_hk_reset_{};
 
-    // Audio controls
-    wxCheckBox* cb_mute_{};
-    wxSlider* sl_volume_{};
-    std::array<wxCheckBox*, 5> cb_nes_ch_{};
-    std::array<wxCheckBox*, 8> cb_snes_ch_{};
-
-    // Emulation controls
     wxChoice* ch_console_{};
     wxSlider* sl_speed_{};
     wxSlider* sl_turbo_{};
     wxSpinCtrl* sp_slot_{};
     wxCheckBox* cb_pause_blur_{};
     wxCheckBox* cb_auto_resume_{};
+    wxCheckBox* cb_confirm_close_{};
     wxCheckBox* cb_dmc_dup_{};
     wxCheckBox* cb_oam_decay_{};
     wxCheckBox* cb_ppu_2000_glitch_{};
     wxChoice* ch_ram_init_{};
 
-    // Paths & BIOS controls
-    wxListBox* lb_folders_{};
-    wxTextCtrl* txt_bios_{};
-
-    // Interface & Library controls
     wxChoice* ch_theme_mode_{};
+    wxChoice* ch_gtk_theme_{};
+    wxChoice* ch_toolbar_style_{};
     wxCheckBox* cb_show_toolbar_{};
     wxCheckBox* cb_hide_tb_ingame_{};
     wxCheckBox* cb_statusbar_{};
     wxCheckBox* cb_remember_size_{};
+
     wxChoice* ch_gallery_mode_{};
+    wxCheckBox* cb_rom_sidebar_{};
     wxChoice* ch_card_zoom_{};
     wxCheckBox* cb_online_covers_{};
     wxCheckBox* cb_updates_{};
+
+    wxListBox* lb_folders_{};
+    wxTextCtrl* txt_bios_{};
 };
 
 }

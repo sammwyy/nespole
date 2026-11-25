@@ -1,4 +1,6 @@
 #include "ui/settings_window.hpp"
+#include "files/battery_file.hpp"
+#include "files/mods.hpp"
 #include "ui/wx_helpers.hpp"
 
 #include <wx/button.h>
@@ -8,6 +10,7 @@
 #include <wx/sizer.h>
 #include <wx/statbox.h>
 #include <wx/stattext.h>
+#include <wx/utils.h>
 
 #include <algorithm>
 #include <cmath>
@@ -72,31 +75,34 @@ private:
 
 SettingsCategory parse_settings_category(std::string_view name) {
     const auto n = lower_str(std::string(name));
-    if (n == "input" || n == "controls" || n == "controllers") return SettingsCategory::Input;
     if (n == "audio" || n == "sound") return SettingsCategory::Audio;
+    if (n == "input" || n == "controls" || n == "controllers") return SettingsCategory::Input;
     if (n == "emulation" || n == "system" || n == "console") return SettingsCategory::Emulation;
+    if (n == "interface" || n == "ui" || n == "theme") return SettingsCategory::Interface;
+    if (n == "gallery" || n == "library") return SettingsCategory::Library;
     if (n == "directories" || n == "folders" || n == "paths" || n == "bios") return SettingsCategory::Directories;
-    if (n == "interface" || n == "ui" || n == "gallery" || n == "library") return SettingsCategory::Interface;
     return SettingsCategory::Render;
 }
 
 SettingsWindow::SettingsWindow(wxWindow* parent, DesktopSettings& settings, ChangeCallback on_change)
-    : wxFrame(parent, wxID_ANY, "Preferences", wxDefaultPosition, {680, 520},
+    : wxFrame(parent, wxID_ANY, "Preferences", wxDefaultPosition, {720, 560},
               wxDEFAULT_FRAME_STYLE),
       settings_(settings),
-      on_change_(std::move(on_change)) {
-    SetMinSize({580, 440});
+      on_change_(std::move(on_change)),
+      gtk_themes_(discover_installed_gtk_themes()) {
+    SetMinSize({620, 480});
 
     auto* panel = new wxPanel(this, wxID_ANY);
     auto* root = new wxBoxSizer(wxVERTICAL);
 
     tabs_ = new wxNotebook(panel, wxID_ANY);
     tabs_->AddPage(build_render_page(tabs_), "Video");
-    tabs_->AddPage(build_input_page(tabs_), "Input");
     tabs_->AddPage(build_audio_page(tabs_), "Audio");
+    tabs_->AddPage(build_input_page(tabs_), "Input");
     tabs_->AddPage(build_emulation_page(tabs_), "Emulation");
+    tabs_->AddPage(build_interface_page(tabs_), "Interface");
+    tabs_->AddPage(build_library_page(tabs_), "Library");
     tabs_->AddPage(build_directories_page(tabs_), "Paths && BIOS");
-    tabs_->AddPage(build_interface_page(tabs_), "Interface && Library");
 
     auto* footer = new wxBoxSizer(wxHORIZONTAL);
     auto* reset_btn = new wxButton(panel, wxID_RESET, "Restore Defaults");
@@ -194,19 +200,41 @@ wxPanel* SettingsWindow::build_render_page(wxWindow* parent) {
 
     cb_integer_ = new wxCheckBox(page, wxID_ANY, "Integer pixel scaling (exact integer multiples)");
     cb_smooth_ = new wxCheckBox(page, wxID_ANY, "Bilinear smooth filtering (off = razor-sharp nearest pixels)");
-    scaling_box->Add(cb_integer_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    scaling_box->Add(cb_integer_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
     scaling_box->Add(cb_smooth_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
 
-    auto* layers_box = new wxStaticBoxSizer(wxVERTICAL, page, "PPU Layers && Telemetry");
+    auto* ovl_box = new wxStaticBoxSizer(wxVERTICAL, page, "In-Game Overlays && PPU Layers");
+    auto* ovl_form = new wxFlexGridSizer(2, 8, 14);
+    ovl_form->AddGrowableCol(1, 1);
+
+    wxArrayString inp_modes;
+    inp_modes.Add("Disabled");
+    inp_modes.Add("Port 1 Controller");
+    inp_modes.Add("Port 1 & Port 2 Controllers");
+    ch_input_overlay_ = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, inp_modes);
+
+    wxArrayString corners;
+    corners.Add("Bottom-Left");
+    corners.Add("Bottom-Right");
+    corners.Add("Top-Left");
+    corners.Add("Top-Right");
+    ch_input_corner_ = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, corners);
+
+    ovl_form->Add(new wxStaticText(page, wxID_ANY, "Controller Input Display:"), 0, wxALIGN_CENTER_VERTICAL);
+    ovl_form->Add(ch_input_overlay_, 0, wxALIGN_CENTER_VERTICAL);
+    ovl_form->Add(new wxStaticText(page, wxID_ANY, "Input Display Corner:"), 0, wxALIGN_CENTER_VERTICAL);
+    ovl_form->Add(ch_input_corner_, 0, wxALIGN_CENTER_VERTICAL);
+    ovl_box->Add(ovl_form, 0, wxEXPAND | wxALL, 8);
+
+    cb_hud_ = new wxCheckBox(page, wxID_ANY, "Show on-screen FPS / frame-time / CPU / PPU telemetry HUD");
     cb_bg_layer_ = new wxCheckBox(page, wxID_ANY, "Enable PPU background layer");
     cb_spr_layer_ = new wxCheckBox(page, wxID_ANY, "Enable PPU sprite layer");
-    cb_hud_ = new wxCheckBox(page, wxID_ANY, "Show on-screen FPS / frame-time / CPU / PPU HUD overlay");
-    layers_box->Add(cb_bg_layer_, 0, wxALL, 8);
-    layers_box->Add(cb_spr_layer_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
-    layers_box->Add(cb_hud_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    ovl_box->Add(cb_hud_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    ovl_box->Add(cb_bg_layer_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    ovl_box->Add(cb_spr_layer_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
 
     sizer->Add(scaling_box, 0, wxEXPAND | wxALL, 10);
-    sizer->Add(layers_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    sizer->Add(ovl_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
     page->SetSizer(sizer);
 
     const auto bind_chk = [this](wxCheckBox* cb, bool& field) {
@@ -236,6 +264,70 @@ wxPanel* SettingsWindow::build_render_page(wxWindow* parent) {
     });
     sp_overscan_h_->Bind(wxEVT_SPINCTRL, [this](wxSpinEvent&) {
         settings_.overscan_h = sp_overscan_h_->GetValue();
+        notify_changed();
+    });
+    ch_input_overlay_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
+        settings_.input_overlay_mode = std::clamp(ch_input_overlay_->GetSelection(), 0, 2);
+        notify_changed();
+    });
+    ch_input_corner_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
+        settings_.input_overlay_corner = std::clamp(ch_input_corner_->GetSelection(), 0, 3);
+        notify_changed();
+    });
+
+    return page;
+}
+
+wxPanel* SettingsWindow::build_audio_page(wxWindow* parent) {
+    auto* page = new wxPanel(parent, wxID_ANY);
+    auto* sizer = new wxBoxSizer(wxVERTICAL);
+
+    auto* out_box = new wxStaticBoxSizer(wxVERTICAL, page, "Master Output");
+    cb_mute_ = new wxCheckBox(page, wxID_ANY, "Mute audio output");
+    auto* vol_row = new wxBoxSizer(wxHORIZONTAL);
+    vol_row->Add(new wxStaticText(page, wxID_ANY, "Master Volume (%):"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
+    sl_volume_ = new wxSlider(page, wxID_ANY, 65, 0, 100, wxDefaultPosition, wxDefaultSize, wxSL_HORIZONTAL | wxSL_VALUE_LABEL);
+    vol_row->Add(sl_volume_, 1, wxEXPAND);
+    out_box->Add(cb_mute_, 0, wxALL, 8);
+    out_box->Add(vol_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
+
+    auto* nes_box = new wxStaticBoxSizer(wxHORIZONTAL, page, "NES / Famicom APU Channels");
+    for (std::size_t i = 0; i < nes_ch_names.size(); ++i) {
+        cb_nes_ch_[i] = new wxCheckBox(page, wxID_ANY, nes_ch_names[i]);
+        cb_nes_ch_[i]->Bind(wxEVT_CHECKBOX, [this, i](wxCommandEvent&) {
+            const auto bit = static_cast<std::uint8_t>(1u << i);
+            if (cb_nes_ch_[i]->GetValue()) settings_.nes_channel_mute &= ~bit;
+            else settings_.nes_channel_mute |= bit;
+            notify_changed();
+        });
+        nes_box->Add(cb_nes_ch_[i], 0, wxALL, 8);
+    }
+
+    auto* snes_box = new wxStaticBoxSizer(wxVERTICAL, page, "SNES S-DSP Voices");
+    auto* snes_grid = new wxGridSizer(4, 6, 8);
+    for (std::size_t i = 0; i < snes_ch_names.size(); ++i) {
+        cb_snes_ch_[i] = new wxCheckBox(page, wxID_ANY, snes_ch_names[i]);
+        cb_snes_ch_[i]->Bind(wxEVT_CHECKBOX, [this, i](wxCommandEvent&) {
+            const auto bit = static_cast<std::uint8_t>(1u << i);
+            if (cb_snes_ch_[i]->GetValue()) settings_.snes_channel_mute &= ~bit;
+            else settings_.snes_channel_mute |= bit;
+            notify_changed();
+        });
+        snes_grid->Add(cb_snes_ch_[i], 0, wxALL, 4);
+    }
+    snes_box->Add(snes_grid, 0, wxEXPAND | wxALL, 4);
+
+    sizer->Add(out_box, 0, wxEXPAND | wxALL, 10);
+    sizer->Add(nes_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    sizer->Add(snes_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    page->SetSizer(sizer);
+
+    cb_mute_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+        settings_.mute = cb_mute_->GetValue();
+        notify_changed();
+    });
+    sl_volume_->Bind(wxEVT_SLIDER, [this](wxCommandEvent&) {
+        settings_.volume = sl_volume_->GetValue() / 100.0;
         notify_changed();
     });
 
@@ -344,67 +436,11 @@ void SettingsWindow::refresh_input_buttons() {
     if (btn_hk_reset_) btn_hk_reset_->SetLabel(wx_utf8(key_code_label(settings_.hotkey_reset)));
 }
 
-wxPanel* SettingsWindow::build_audio_page(wxWindow* parent) {
-    auto* page = new wxPanel(parent, wxID_ANY);
-    auto* sizer = new wxBoxSizer(wxVERTICAL);
-
-    auto* out_box = new wxStaticBoxSizer(wxVERTICAL, page, "Output");
-    cb_mute_ = new wxCheckBox(page, wxID_ANY, "Mute audio output");
-    auto* vol_row = new wxBoxSizer(wxHORIZONTAL);
-    vol_row->Add(new wxStaticText(page, wxID_ANY, "Master Volume (%):"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
-    sl_volume_ = new wxSlider(page, wxID_ANY, 65, 0, 100, wxDefaultPosition, wxDefaultSize, wxSL_HORIZONTAL | wxSL_VALUE_LABEL);
-    vol_row->Add(sl_volume_, 1, wxEXPAND);
-    out_box->Add(cb_mute_, 0, wxALL, 8);
-    out_box->Add(vol_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
-
-    auto* nes_box = new wxStaticBoxSizer(wxHORIZONTAL, page, "NES / Famicom APU Channels");
-    for (std::size_t i = 0; i < nes_ch_names.size(); ++i) {
-        cb_nes_ch_[i] = new wxCheckBox(page, wxID_ANY, nes_ch_names[i]);
-        cb_nes_ch_[i]->Bind(wxEVT_CHECKBOX, [this, i](wxCommandEvent&) {
-            const auto bit = static_cast<std::uint8_t>(1u << i);
-            if (cb_nes_ch_[i]->GetValue()) settings_.nes_channel_mute &= ~bit;
-            else settings_.nes_channel_mute |= bit;
-            notify_changed();
-        });
-        nes_box->Add(cb_nes_ch_[i], 0, wxALL, 8);
-    }
-
-    auto* snes_box = new wxStaticBoxSizer(wxVERTICAL, page, "SNES S-DSP Voices");
-    auto* snes_grid = new wxGridSizer(4, 6, 8);
-    for (std::size_t i = 0; i < snes_ch_names.size(); ++i) {
-        cb_snes_ch_[i] = new wxCheckBox(page, wxID_ANY, snes_ch_names[i]);
-        cb_snes_ch_[i]->Bind(wxEVT_CHECKBOX, [this, i](wxCommandEvent&) {
-            const auto bit = static_cast<std::uint8_t>(1u << i);
-            if (cb_snes_ch_[i]->GetValue()) settings_.snes_channel_mute &= ~bit;
-            else settings_.snes_channel_mute |= bit;
-            notify_changed();
-        });
-        snes_grid->Add(cb_snes_ch_[i], 0, wxALL, 4);
-    }
-    snes_box->Add(snes_grid, 0, wxEXPAND | wxALL, 4);
-
-    sizer->Add(out_box, 0, wxEXPAND | wxALL, 10);
-    sizer->Add(nes_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
-    sizer->Add(snes_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
-    page->SetSizer(sizer);
-
-    cb_mute_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
-        settings_.mute = cb_mute_->GetValue();
-        notify_changed();
-    });
-    sl_volume_->Bind(wxEVT_SLIDER, [this](wxCommandEvent&) {
-        settings_.volume = sl_volume_->GetValue() / 100.0;
-        notify_changed();
-    });
-
-    return page;
-}
-
 wxPanel* SettingsWindow::build_emulation_page(wxWindow* parent) {
     auto* page = new wxPanel(parent, wxID_ANY);
     auto* sizer = new wxBoxSizer(wxVERTICAL);
 
-    auto* hw_box = new wxStaticBoxSizer(wxVERTICAL, page, "Console && Speed");
+    auto* hw_box = new wxStaticBoxSizer(wxVERTICAL, page, "Console, Speed && Session");
     auto* form = new wxFlexGridSizer(2, 8, 14);
     form->AddGrowableCol(1, 1);
 
@@ -431,9 +467,11 @@ wxPanel* SettingsWindow::build_emulation_page(wxWindow* parent) {
 
     cb_pause_blur_ = new wxCheckBox(page, wxID_ANY, "Pause emulation when main window loses focus");
     cb_auto_resume_ = new wxCheckBox(page, wxID_ANY, "Auto-save && resume session state when closing/reopening a ROM");
+    cb_confirm_close_ = new wxCheckBox(page, wxID_ANY, "Ask for confirmation before closing a running game");
     hw_box->Add(form, 0, wxEXPAND | wxALL, 8);
     hw_box->Add(cb_pause_blur_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
-    hw_box->Add(cb_auto_resume_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    hw_box->Add(cb_auto_resume_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    hw_box->Add(cb_confirm_close_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
 
     auto* quirk_box = new wxStaticBoxSizer(wxVERTICAL, page, "Hardware Revision Quirks");
     cb_dmc_dup_ = new wxCheckBox(page, wxID_ANY, "2A03H DMC 1-byte sample duplication glitch");
@@ -482,6 +520,10 @@ wxPanel* SettingsWindow::build_emulation_page(wxWindow* parent) {
         settings_.auto_resume_state = cb_auto_resume_->GetValue();
         notify_changed();
     });
+    cb_confirm_close_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+        settings_.confirm_close_game = cb_confirm_close_->GetValue();
+        notify_changed();
+    });
     cb_dmc_dup_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
         settings_.dmc_duplication = cb_dmc_dup_->GetValue();
         notify_changed();
@@ -502,6 +544,162 @@ wxPanel* SettingsWindow::build_emulation_page(wxWindow* parent) {
     return page;
 }
 
+wxPanel* SettingsWindow::build_interface_page(wxWindow* parent) {
+    auto* page = new wxPanel(parent, wxID_ANY);
+    auto* sizer = new wxBoxSizer(wxVERTICAL);
+
+    auto* theme_box = new wxStaticBoxSizer(wxVERTICAL, page, "Theme && Native Appearance");
+    auto* t_form = new wxFlexGridSizer(2, 8, 14);
+    t_form->AddGrowableCol(1, 1);
+
+    wxArrayString themes;
+    themes.Add("System Default");
+    themes.Add("Force Light (Adwaita / Breeze)");
+    themes.Add("Force Dark (Adwaita-dark / Breeze-Dark)");
+    themes.Add("Custom Installed GTK Theme");
+    ch_theme_mode_ = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, themes);
+
+    wxArrayString gtk_list;
+    if (gtk_themes_.empty()) {
+        gtk_list.Add("(Native OS Theme)");
+    } else {
+        for (const auto& t : gtk_themes_) gtk_list.Add(wx_utf8(t));
+    }
+    ch_gtk_theme_ = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, gtk_list);
+
+    t_form->Add(new wxStaticText(page, wxID_ANY, "Appearance Mode:"), 0, wxALIGN_CENTER_VERTICAL);
+    t_form->Add(ch_theme_mode_, 0, wxALIGN_CENTER_VERTICAL);
+    t_form->Add(new wxStaticText(page, wxID_ANY, "Specific GTK3 Theme:"), 0, wxALIGN_CENTER_VERTICAL);
+    t_form->Add(ch_gtk_theme_, 0, wxALIGN_CENTER_VERTICAL);
+    theme_box->Add(t_form, 0, wxEXPAND | wxALL, 8);
+
+    auto* chrome_box = new wxStaticBoxSizer(wxVERTICAL, page, "Toolbar && Window Chrome");
+    auto* c_form = new wxFlexGridSizer(2, 8, 14);
+    c_form->AddGrowableCol(1, 1);
+
+    wxArrayString tb_styles;
+    tb_styles.Add("Icons + Text Labels");
+    tb_styles.Add("Compact Icons Only");
+    tb_styles.Add("Text Labels Only");
+    ch_toolbar_style_ = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, tb_styles);
+    c_form->Add(new wxStaticText(page, wxID_ANY, "Toolbar Button Style:"), 0, wxALIGN_CENTER_VERTICAL);
+    c_form->Add(ch_toolbar_style_, 0, wxALIGN_CENTER_VERTICAL);
+    chrome_box->Add(c_form, 0, wxEXPAND | wxALL, 8);
+
+    cb_show_toolbar_ = new wxCheckBox(page, wxID_ANY, "Show main window toolbar (Ctrl+T)");
+    cb_hide_tb_ingame_ = new wxCheckBox(page, wxID_ANY, "Automatically hide toolbar while in-game");
+    cb_statusbar_ = new wxCheckBox(page, wxID_ANY, "Show window status bar");
+    cb_remember_size_ = new wxCheckBox(page, wxID_ANY, "Remember main window size across sessions");
+    chrome_box->Add(cb_show_toolbar_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    chrome_box->Add(cb_hide_tb_ingame_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    chrome_box->Add(cb_statusbar_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    chrome_box->Add(cb_remember_size_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+
+    sizer->Add(theme_box, 0, wxEXPAND | wxALL, 10);
+    sizer->Add(chrome_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    page->SetSizer(sizer);
+
+    ch_theme_mode_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
+        settings_.theme_mode = std::clamp(ch_theme_mode_->GetSelection(), 0, 3);
+        ch_gtk_theme_->Enable(!gtk_themes_.empty() && settings_.theme_mode == 3);
+        if (settings_.theme_mode == 3 && settings_.custom_gtk_theme.empty() && !gtk_themes_.empty()) {
+            settings_.custom_gtk_theme = gtk_themes_.front();
+        }
+        notify_changed();
+    });
+    ch_gtk_theme_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
+        const int sel = ch_gtk_theme_->GetSelection();
+        if (sel >= 0 && static_cast<std::size_t>(sel) < gtk_themes_.size()) {
+            settings_.custom_gtk_theme = gtk_themes_[static_cast<std::size_t>(sel)];
+            settings_.theme_mode = 3;
+            ch_theme_mode_->SetSelection(3);
+            notify_changed();
+        }
+    });
+    ch_toolbar_style_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
+        settings_.toolbar_style = std::clamp(ch_toolbar_style_->GetSelection(), 0, 2);
+        notify_changed();
+    });
+    cb_show_toolbar_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+        settings_.show_toolbar = cb_show_toolbar_->GetValue();
+        notify_changed();
+    });
+    cb_hide_tb_ingame_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+        settings_.hide_toolbar_in_game = cb_hide_tb_ingame_->GetValue();
+        notify_changed();
+    });
+    cb_statusbar_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+        settings_.show_statusbar = cb_statusbar_->GetValue();
+        notify_changed();
+    });
+    cb_remember_size_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+        settings_.remember_window_size = cb_remember_size_->GetValue();
+        notify_changed();
+    });
+
+    return page;
+}
+
+wxPanel* SettingsWindow::build_library_page(wxWindow* parent) {
+    auto* page = new wxPanel(parent, wxID_ANY);
+    auto* sizer = new wxBoxSizer(wxVERTICAL);
+
+    auto* gal_box = new wxStaticBoxSizer(wxVERTICAL, page, "ROM Launcher && Metadata");
+    auto* form = new wxFlexGridSizer(2, 8, 14);
+    form->AddGrowableCol(1, 1);
+
+    wxArrayString modes;
+    modes.Add("Table View (Sortable Columns)");
+    modes.Add("Cover Grid View");
+    ch_gallery_mode_ = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, modes);
+
+    wxArrayString zooms;
+    zooms.Add("Compact");
+    zooms.Add("Standard");
+    zooms.Add("Large");
+    ch_card_zoom_ = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, zooms);
+
+    form->Add(new wxStaticText(page, wxID_ANY, "Default Library View:"), 0, wxALIGN_CENTER_VERTICAL);
+    form->Add(ch_gallery_mode_, 0, wxALIGN_CENTER_VERTICAL);
+    form->Add(new wxStaticText(page, wxID_ANY, "Cover Grid Card Size:"), 0, wxALIGN_CENTER_VERTICAL);
+    form->Add(ch_card_zoom_, 0, wxALIGN_CENTER_VERTICAL);
+    gal_box->Add(form, 0, wxEXPAND | wxALL, 8);
+
+    cb_rom_sidebar_ = new wxCheckBox(page, wxID_ANY, "Show right-hand Cartridge Inspector sidebar in library");
+    cb_online_covers_ = new wxCheckBox(page, wxID_ANY, "Download boxart covers automatically (Libretro Thumbnails)");
+    cb_updates_ = new wxCheckBox(page, wxID_ANY, "Check GitHub Releases for new versions in background");
+    gal_box->Add(cb_rom_sidebar_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    gal_box->Add(cb_online_covers_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    gal_box->Add(cb_updates_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+
+    sizer->Add(gal_box, 0, wxEXPAND | wxALL, 10);
+    page->SetSizer(sizer);
+
+    ch_gallery_mode_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
+        settings_.gallery_mode = ch_gallery_mode_->GetSelection() == 0
+            ? GalleryViewMode::ListView : GalleryViewMode::GridCards;
+        notify_changed();
+    });
+    cb_rom_sidebar_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+        settings_.show_rom_sidebar = cb_rom_sidebar_->GetValue();
+        notify_changed();
+    });
+    ch_card_zoom_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
+        settings_.card_zoom = ch_card_zoom_->GetSelection();
+        notify_changed();
+    });
+    cb_online_covers_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+        settings_.online_covers = cb_online_covers_->GetValue();
+        notify_changed();
+    });
+    cb_updates_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+        settings_.check_updates = cb_updates_->GetValue();
+        notify_changed();
+    });
+
+    return page;
+}
+
 wxPanel* SettingsWindow::build_directories_page(wxWindow* parent) {
     auto* page = new wxPanel(parent, wxID_ANY);
     auto* sizer = new wxBoxSizer(wxVERTICAL);
@@ -511,10 +709,13 @@ wxPanel* SettingsWindow::build_directories_page(wxWindow* parent) {
     auto* btn_row = new wxBoxSizer(wxHORIZONTAL);
     auto* add_btn = new wxButton(page, wxID_ANY, "Add Folder...");
     auto* rem_btn = new wxButton(page, wxID_ANY, "Remove Selected");
+    auto* open_cfg_btn = new wxButton(page, wxID_ANY, "Open Config && Saves Folder");
     btn_row->Add(add_btn, 0, wxRIGHT, 8);
-    btn_row->Add(rem_btn, 0);
+    btn_row->Add(rem_btn, 0, wxRIGHT, 12);
+    btn_row->AddStretchSpacer(1);
+    btn_row->Add(open_cfg_btn, 0);
     lib_box->Add(lb_folders_, 1, wxEXPAND | wxALL, 8);
-    lib_box->Add(btn_row, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    lib_box->Add(btn_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
 
     auto* bios_box = new wxStaticBoxSizer(wxVERTICAL, page, "Famicom Disk System BIOS (disksys.rom, 8 KiB)");
     auto* bios_row = new wxBoxSizer(wxHORIZONTAL);
@@ -551,6 +752,12 @@ wxPanel* SettingsWindow::build_directories_page(wxWindow* parent) {
             notify_changed(true);
         }
     });
+    open_cfg_btn->Bind(wxEVT_BUTTON, [](wxCommandEvent&) {
+        std::error_code ec;
+        const auto dir = config_dir();
+        std::filesystem::create_directories(dir, ec);
+        wxLaunchDefaultApplication(wx_from_path(dir));
+    });
     browse_bios->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
         wxFileDialog dlg(this, "Select FDS BIOS (disksys.rom)", wxEmptyString, "disksys.rom",
                          "BIOS ROM (*.rom;*.bin)|*.rom;*.bin|All files (*.*)|*.*",
@@ -579,103 +786,6 @@ void SettingsWindow::refresh_directories_list() {
     if (txt_bios_) txt_bios_->SetValue(wx_from_path(settings_.fds_bios));
 }
 
-wxPanel* SettingsWindow::build_interface_page(wxWindow* parent) {
-    auto* page = new wxPanel(parent, wxID_ANY);
-    auto* sizer = new wxBoxSizer(wxVERTICAL);
-
-    auto* ui_box = new wxStaticBoxSizer(wxVERTICAL, page, "Window Chrome && Appearance");
-    auto* ui_form = new wxFlexGridSizer(2, 8, 14);
-    ui_form->AddGrowableCol(1, 1);
-
-    wxArrayString themes;
-    themes.Add("System Default");
-    themes.Add("Light Appearance");
-    themes.Add("Dark Appearance");
-    ch_theme_mode_ = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, themes);
-    ui_form->Add(new wxStaticText(page, wxID_ANY, "Appearance (GTK / OS Theme):"), 0, wxALIGN_CENTER_VERTICAL);
-    ui_form->Add(ch_theme_mode_, 0, wxALIGN_CENTER_VERTICAL);
-    ui_box->Add(ui_form, 0, wxEXPAND | wxALL, 8);
-
-    cb_show_toolbar_ = new wxCheckBox(page, wxID_ANY, "Show main window toolbar (Ctrl+T)");
-    cb_hide_tb_ingame_ = new wxCheckBox(page, wxID_ANY, "Automatically hide toolbar while in-game");
-    cb_statusbar_ = new wxCheckBox(page, wxID_ANY, "Show window status bar");
-    cb_remember_size_ = new wxCheckBox(page, wxID_ANY, "Remember main window size across sessions");
-    ui_box->Add(cb_show_toolbar_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
-    ui_box->Add(cb_hide_tb_ingame_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
-    ui_box->Add(cb_statusbar_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
-    ui_box->Add(cb_remember_size_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
-
-    auto* gal_box = new wxStaticBoxSizer(wxVERTICAL, page, "ROM Library && Updates");
-    auto* form = new wxFlexGridSizer(2, 8, 14);
-    form->AddGrowableCol(1, 1);
-
-    wxArrayString modes;
-    modes.Add("Table View (Recommended)");
-    modes.Add("Cover Grid View");
-    ch_gallery_mode_ = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, modes);
-
-    wxArrayString zooms;
-    zooms.Add("Compact");
-    zooms.Add("Standard");
-    zooms.Add("Large");
-    ch_card_zoom_ = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, zooms);
-
-    form->Add(new wxStaticText(page, wxID_ANY, "Default Library View:"), 0, wxALIGN_CENTER_VERTICAL);
-    form->Add(ch_gallery_mode_, 0, wxALIGN_CENTER_VERTICAL);
-    form->Add(new wxStaticText(page, wxID_ANY, "Cover Grid Size:"), 0, wxALIGN_CENTER_VERTICAL);
-    form->Add(ch_card_zoom_, 0, wxALIGN_CENTER_VERTICAL);
-    gal_box->Add(form, 0, wxEXPAND | wxALL, 8);
-
-    cb_online_covers_ = new wxCheckBox(page, wxID_ANY, "Download boxart covers automatically (Libretro Thumbnails)");
-    cb_updates_ = new wxCheckBox(page, wxID_ANY, "Check GitHub Releases for new versions in background");
-    gal_box->Add(cb_online_covers_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
-    gal_box->Add(cb_updates_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
-
-    sizer->Add(ui_box, 0, wxEXPAND | wxALL, 10);
-    sizer->Add(gal_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
-    page->SetSizer(sizer);
-
-    ch_theme_mode_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
-        settings_.theme_mode = std::clamp(ch_theme_mode_->GetSelection(), 0, 2);
-        notify_changed();
-    });
-    cb_show_toolbar_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
-        settings_.show_toolbar = cb_show_toolbar_->GetValue();
-        notify_changed();
-    });
-    cb_hide_tb_ingame_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
-        settings_.hide_toolbar_in_game = cb_hide_tb_ingame_->GetValue();
-        notify_changed();
-    });
-    cb_statusbar_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
-        settings_.show_statusbar = cb_statusbar_->GetValue();
-        notify_changed();
-    });
-    cb_remember_size_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
-        settings_.remember_window_size = cb_remember_size_->GetValue();
-        notify_changed();
-    });
-    ch_gallery_mode_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
-        settings_.gallery_mode = ch_gallery_mode_->GetSelection() == 0
-            ? GalleryViewMode::ListView : GalleryViewMode::GridCards;
-        notify_changed();
-    });
-    ch_card_zoom_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
-        settings_.card_zoom = ch_card_zoom_->GetSelection();
-        notify_changed();
-    });
-    cb_online_covers_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
-        settings_.online_covers = cb_online_covers_->GetValue();
-        notify_changed();
-    });
-    cb_updates_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
-        settings_.check_updates = cb_updates_->GetValue();
-        notify_changed();
-    });
-
-    return page;
-}
-
 void SettingsWindow::refresh_from_settings() {
     syncing_ = true;
     ch_aspect_mode_->SetSelection(std::clamp(settings_.aspect_mode, 0, 3));
@@ -687,10 +797,8 @@ void SettingsWindow::refresh_from_settings() {
     cb_bg_layer_->SetValue(settings_.show_background);
     cb_spr_layer_->SetValue(settings_.show_sprites);
     cb_hud_->SetValue(settings_.show_hud);
-
-    cb_joystick_->SetValue(settings_.enable_joystick);
-    cb_bg_input_->SetValue(settings_.background_input);
-    refresh_input_buttons();
+    ch_input_overlay_->SetSelection(std::clamp(settings_.input_overlay_mode, 0, 2));
+    ch_input_corner_->SetSelection(std::clamp(settings_.input_overlay_corner, 0, 3));
 
     cb_mute_->SetValue(settings_.mute);
     sl_volume_->SetValue(static_cast<int>(std::round(settings_.volume * 100.0)));
@@ -699,28 +807,43 @@ void SettingsWindow::refresh_from_settings() {
     for (std::size_t i = 0; i < cb_snes_ch_.size(); ++i)
         cb_snes_ch_[i]->SetValue((settings_.snes_channel_mute & (1u << i)) == 0);
 
+    cb_joystick_->SetValue(settings_.enable_joystick);
+    cb_bg_input_->SetValue(settings_.background_input);
+    refresh_input_buttons();
+
     ch_console_->SetSelection(std::clamp(settings_.nes_console_model, 0, 4));
     sl_speed_->SetValue(settings_.speed_percent);
     sl_turbo_->SetValue(settings_.turbo_percent);
     sp_slot_->SetValue(settings_.state_slot);
     cb_pause_blur_->SetValue(settings_.pause_on_focus_loss);
     cb_auto_resume_->SetValue(settings_.auto_resume_state);
+    cb_confirm_close_->SetValue(settings_.confirm_close_game);
     cb_dmc_dup_->SetValue(settings_.dmc_duplication);
     cb_oam_decay_->SetValue(settings_.oam_decay);
     cb_ppu_2000_glitch_->SetValue(settings_.ppu_2000_glitch);
     ch_ram_init_->SetSelection(std::clamp(settings_.ram_init_pattern, 0, 2));
 
-    refresh_directories_list();
-
-    ch_theme_mode_->SetSelection(std::clamp(settings_.theme_mode, 0, 2));
+    ch_theme_mode_->SetSelection(std::clamp(settings_.theme_mode, 0, 3));
+    ch_gtk_theme_->Enable(!gtk_themes_.empty() && settings_.theme_mode == 3);
+    if (!gtk_themes_.empty()) {
+        auto it = std::find(gtk_themes_.begin(), gtk_themes_.end(), settings_.custom_gtk_theme);
+        ch_gtk_theme_->SetSelection(it != gtk_themes_.end() ? static_cast<int>(it - gtk_themes_.begin()) : 0);
+    } else {
+        ch_gtk_theme_->SetSelection(0);
+    }
+    ch_toolbar_style_->SetSelection(std::clamp(settings_.toolbar_style, 0, 2));
     cb_show_toolbar_->SetValue(settings_.show_toolbar);
     cb_hide_tb_ingame_->SetValue(settings_.hide_toolbar_in_game);
     cb_statusbar_->SetValue(settings_.show_statusbar);
     cb_remember_size_->SetValue(settings_.remember_window_size);
+
     ch_gallery_mode_->SetSelection(settings_.gallery_mode == GalleryViewMode::ListView ? 0 : 1);
+    cb_rom_sidebar_->SetValue(settings_.show_rom_sidebar);
     ch_card_zoom_->SetSelection(std::clamp(settings_.card_zoom, 0, 2));
     cb_online_covers_->SetValue(settings_.online_covers);
     cb_updates_->SetValue(settings_.check_updates);
+
+    refresh_directories_list();
     syncing_ = false;
 }
 

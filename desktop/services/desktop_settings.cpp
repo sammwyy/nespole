@@ -86,10 +86,14 @@ void DesktopSettings::load(const std::filesystem::path& file) {
     show_background = doc.value("show_background", show_background);
     show_sprites = doc.value("show_sprites", show_sprites);
     show_hud = doc.value("show_hud", show_hud);
+    input_overlay_mode = std::clamp(doc.value("input_overlay_mode", input_overlay_mode), 0, 2);
+    input_overlay_corner = std::clamp(doc.value("input_overlay_corner", input_overlay_corner), 0, 3);
     show_statusbar = doc.value("show_statusbar", show_statusbar);
     show_toolbar = doc.value("show_toolbar", show_toolbar);
     hide_toolbar_in_game = doc.value("hide_toolbar_in_game", hide_toolbar_in_game);
-    theme_mode = std::clamp(doc.value("theme_mode", theme_mode), 0, 2);
+    toolbar_style = std::clamp(doc.value("toolbar_style", toolbar_style), 0, 2);
+    theme_mode = std::clamp(doc.value("theme_mode", theme_mode), 0, 3);
+    custom_gtk_theme = doc.value("custom_gtk_theme", custom_gtk_theme);
 
     mute = doc.value("mute", mute);
     volume = std::clamp(doc.value("volume", volume), 0.0, 1.0);
@@ -108,6 +112,7 @@ void DesktopSettings::load(const std::filesystem::path& file) {
     state_slot = std::clamp(doc.value("state_slot", state_slot), 1, 9);
     pause_on_focus_loss = doc.value("pause_on_focus_loss", pause_on_focus_loss);
     auto_resume_state = doc.value("auto_resume_state", auto_resume_state);
+    confirm_close_game = doc.value("confirm_close_game", confirm_close_game);
     background_input = doc.value("background_input", background_input);
     dmc_duplication = doc.value("dmc_duplication", dmc_duplication);
     oam_decay = doc.value("oam_decay", oam_decay);
@@ -116,6 +121,7 @@ void DesktopSettings::load(const std::filesystem::path& file) {
 
     gallery_mode = doc.value("gallery_mode", int(gallery_mode)) == 1
         ? GalleryViewMode::ListView : GalleryViewMode::GridCards;
+    show_rom_sidebar = doc.value("show_rom_sidebar", show_rom_sidebar);
     online_covers = doc.value("online_covers", online_covers);
     check_updates = doc.value("check_updates", check_updates);
     card_zoom = std::clamp(doc.value("card_zoom", card_zoom), 0, 2);
@@ -174,10 +180,14 @@ bool DesktopSettings::save(const std::filesystem::path& file) const {
         {"show_background", show_background},
         {"show_sprites", show_sprites},
         {"show_hud", show_hud},
+        {"input_overlay_mode", input_overlay_mode},
+        {"input_overlay_corner", input_overlay_corner},
         {"show_statusbar", show_statusbar},
         {"show_toolbar", show_toolbar},
         {"hide_toolbar_in_game", hide_toolbar_in_game},
+        {"toolbar_style", toolbar_style},
         {"theme_mode", theme_mode},
+        {"custom_gtk_theme", custom_gtk_theme},
         {"mute", mute},
         {"volume", volume},
         {"nes_channel_mute", nes_channel_mute},
@@ -189,12 +199,14 @@ bool DesktopSettings::save(const std::filesystem::path& file) const {
         {"state_slot", state_slot},
         {"pause_on_focus_loss", pause_on_focus_loss},
         {"auto_resume_state", auto_resume_state},
+        {"confirm_close_game", confirm_close_game},
         {"background_input", background_input},
         {"dmc_duplication", dmc_duplication},
         {"oam_decay", oam_decay},
         {"ppu_2000_glitch", ppu_2000_glitch},
         {"ram_init_pattern", ram_init_pattern},
         {"gallery_mode", static_cast<int>(gallery_mode)},
+        {"show_rom_sidebar", show_rom_sidebar},
         {"online_covers", online_covers},
         {"check_updates", check_updates},
         {"card_zoom", card_zoom},

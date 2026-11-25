@@ -42,6 +42,7 @@ class GalleryPanel final : public wxPanel {
 public:
     struct Callbacks {
         std::function<void(const std::filesystem::path&)> on_launch_rom;
+        std::function<void(const std::filesystem::path&)> on_launch_rom_debug;
         std::function<void()> on_open_file_dialog;
         std::function<void()> on_add_folder_dialog;
         std::function<void(const LibraryGame&)> on_toggle_favorite;
@@ -49,12 +50,15 @@ public:
         std::function<void(const LibraryGame&)> on_manage_mods;
         std::function<void(const LibraryGame&)> on_extract_rom;
         std::function<void(GalleryViewMode)> on_view_mode_changed;
+        std::function<void(bool)> on_inspector_toggled;
     };
 
     GalleryPanel(wxWindow* parent, nespole::gui::CoverLoader& cover_loader, Callbacks callbacks);
 
     void set_games(std::vector<LibraryGame> games, GalleryViewMode mode, int card_zoom);
     void set_view_mode(GalleryViewMode mode);
+    void set_inspector_visible(bool visible);
+    bool inspector_visible() const { return show_inspector_; }
     void set_card_zoom(int zoom);
     void poll_covers();
     std::size_t visible_count() const { return filtered_indices_.size(); }
@@ -69,9 +73,11 @@ public:
     void select_filtered_index(std::optional<std::size_t> filtered_pos);
     void activate_filtered_index(std::size_t filtered_pos);
     void show_context_menu_for(std::size_t filtered_pos, const wxPoint& pos_in_panel);
+    void show_empty_context_menu(const wxPoint& pos_in_panel);
 
 private:
     void apply_filter();
+    void update_browser_page();
     void rebuild_list_view();
     void refresh_inspector();
     void request_missing_covers();
@@ -88,6 +94,7 @@ private:
     wxSimplebook* browser_book_{};
     wxListView* list_view_{};
     GalleryGridCanvas* grid_canvas_{};
+    wxPanel* empty_panel_{};
 
     // Right-hand Inspector pane
     wxPanel* inspector_panel_{};
@@ -110,6 +117,7 @@ private:
     std::unordered_map<std::string, wxBitmap> covers_;
     std::unordered_map<std::string, bool> requested_covers_;
     GalleryViewMode mode_{GalleryViewMode::ListView};
+    bool show_inspector_{true};
     int card_zoom_{1};
 };
 

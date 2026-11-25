@@ -207,40 +207,115 @@ struct FastScalerCache {
     }
 };
 
-inline void apply_native_os_theme(int theme_mode, wxWindow* win = nullptr) {
-    // theme_mode: 0 = System Default, 1 = Force Light, 2 = Force Dark
+inline std::vector<std::string> discover_installed_gtk_themes() {
+    std::vector<std::string> themes;
+#ifdef __WXGTK__
+    std::vector<std::filesystem::path> roots{"/usr/share/themes", "/usr/local/share/themes"};
+    if (const char* home = std::getenv("HOME")) {
+        roots.push_back(std::filesystem::path(home) / ".local/share/themes");
+        roots.push_back(std::filesystem::path(home) / ".themes");
+    }
+    for (const auto& root : roots) {
+        std::error_code ec;
+        if (!std::filesystem::is_directory(root, ec)) continue;
+        for (const auto& entry : std::filesystem::directory_iterator(root, ec)) {
+            if (!entry.is_directory(ec)) continue;
+            if (std::filesystem::is_directory(entry.path() / "gtk-3.0", ec)) {
+                const auto name = path_utf8(entry.path().filename());
+                if (!name.empty() && std::find(themes.begin(), themes.end(), name) == themes.end()) {
+                    themes.push_back(name);
+                }
+            }
+        }
+    }
+    std::sort(themes.begin(), themes.end());
+#endif
+    return themes;
+}
+
+inline void apply_native_os_theme(int theme_mode, const std::string& custom_gtk_theme = {}, wxWindow* win = nullptr) {
 #ifdef __WXGTK__
     static int default_gtk_dark = -1;
+    static std::string default_gtk_theme;
     using GetDefaultFn = void* (*)();
     using GObjectGetFn = void (*)(void*, const char*, ...);
     using GObjectSetFn = void (*)(void*, const char*, ...);
+    using GFreeFn = void (*)(void*);
     auto get_def = reinterpret_cast<GetDefaultFn>(dlsym(RTLD_DEFAULT, "gtk_settings_get_default"));
     auto g_get = reinterpret_cast<GObjectGetFn>(dlsym(RTLD_DEFAULT, "g_object_get"));
     auto g_set = reinterpret_cast<GObjectSetFn>(dlsym(RTLD_DEFAULT, "g_object_set"));
+    auto g_free_fn = reinterpret_cast<GFreeFn>(dlsym(RTLD_DEFAULT, "g_free"));
     if (get_def && g_set) {
         if (void* gs = get_def()) {
             if (default_gtk_dark < 0 && g_get) {
                 int cur = 0;
-                g_get(gs, "gtk-application-prefer-dark-theme", &cur, nullptr);
+                char* thm = nullptr;
+                g_get(gs, "gtk-application-prefer-dark-theme", &cur, "gtk-theme-name", &thm, nullptr);
                 default_gtk_dark = cur ? 1 : 0;
+                if (thm) {
+                    default_gtk_theme = thm;
+                    if (g_free_fn) g_free_fn(thm);
+                }
             }
-            const int want = (theme_mode == 2) ? 1 : (theme_mode == 1) ? 0 : std::max(0, default_gtk_dark);
-            g_set(gs, "gtk-application-prefer-dark-theme", want, nullptr);
+            const auto installed = discover_installed_gtk_themes();
+            const auto has_theme = [&](const std::string& t) {
+                return std::find(installed.begin(), installed.end(), t) != installed.end();
+            };
+
+            std::string chosen_theme = default_gtk_theme;
+            int want_dark = std::max(0, default_gtk_dark);
+
+            if (theme_mode == 3 && !custom_gtk_theme.empty()) {
+                chosen_theme = custom_gtk_theme;
+                want_dark = lower_str(chosen_theme).find("dark") != std::string::npos ? 1 : 0;
+            } else if (theme_mode == 2) {
+                want_dark = 1;
+                if (lower_str(default_gtk_theme).find("dark") != std::string::npos) {
+                    chosen_theme = default_gtk_theme;
+                } else if (!default_gtk_theme.empty() && has_theme(default_gtk_theme + "-dark")) {
+                    chosen_theme = default_gtk_theme + "-dark";
+                } else if (!default_gtk_theme.empty() && has_theme(default_gtk_theme + "-Dark")) {
+                    chosen_theme = default_gtk_theme + "-Dark";
+                } else if (has_theme("Adwaita-dark")) {
+                    chosen_theme = "Adwaita-dark";
+                } else if (has_theme("Breeze-Dark")) {
+                    chosen_theme = "Breeze-Dark";
+                }
+            } else if (theme_mode == 1) {
+                want_dark = 0;
+                if (lower_str(default_gtk_theme).find("dark") == std::string::npos && !default_gtk_theme.empty()) {
+                    chosen_theme = default_gtk_theme;
+                } else if (has_theme("Adwaita")) {
+                    chosen_theme = "Adwaita";
+                } else if (has_theme("Breeze")) {
+                    chosen_theme = "Breeze";
+                }
+            }
+
+            if (!chosen_theme.empty()) {
+                g_set(gs, "gtk-theme-name", chosen_theme.c_str(),
+                          "gtk-application-prefer-dark-theme", want_dark, nullptr);
+            } else {
+                g_set(gs, "gtk-application-prefer-dark-theme", want_dark, nullptr);
+            }
         }
     }
+    (void)custom_gtk_theme;
     (void)win;
 #elif defined(_WIN32)
+    (void)custom_gtk_theme;
     if (win && win->GetHandle()) {
         if (HMODULE dwm = GetModuleHandleW(L"dwmapi.dll")) {
             using DwmSetAttrFn = HRESULT (WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
             if (auto fn = reinterpret_cast<DwmSetAttrFn>(GetProcAddress(dwm, "DwmSetWindowAttribute"))) {
                 BOOL dark = (theme_mode == 2) ? TRUE : FALSE;
-                fn(static_cast<HWND>(win->GetHandle()), 20 , &dark, sizeof(dark));
+                fn(static_cast<HWND>(win->GetHandle()), 20, &dark, sizeof(dark));
             }
         }
     }
 #else
     (void)theme_mode;
+    (void)custom_gtk_theme;
     (void)win;
 #endif
 }
@@ -261,6 +336,5 @@ inline std::string format_duration_short(std::uint64_t seconds) {
     const auto rem_min = minutes % 60;
     return std::to_string(hours) + "h " + std::to_string(rem_min) + "m";
 }
-
 
 }

@@ -32,10 +32,14 @@ struct DesktopSettings {
     bool show_background{true};
     bool show_sprites{true};
     bool show_hud{false};
+    int input_overlay_mode{0};   // 0 = Off, 1 = Port 1, 2 = Ports 1 & 2
+    int input_overlay_corner{0}; // 0 = Bottom-Left, 1 = Bottom-Right, 2 = Top-Left, 3 = Top-Right
     bool show_statusbar{true};
     bool show_toolbar{true};
     bool hide_toolbar_in_game{false};
-    int theme_mode{0}; // 0 = System Default, 1 = Light, 2 = Dark
+    int toolbar_style{0};        // 0 = Icons + Text, 1 = Icons Only, 2 = Text Only
+    int theme_mode{0};           // 0 = System Default, 1 = Light, 2 = Dark, 3 = Custom GTK Theme
+    std::string custom_gtk_theme;
 
     // Audio
     bool mute{false};
@@ -51,6 +55,7 @@ struct DesktopSettings {
     int state_slot{1};
     bool pause_on_focus_loss{false};
     bool auto_resume_state{false};
+    bool confirm_close_game{false};
     bool background_input{false};
     bool dmc_duplication{false};
     bool oam_decay{false};
@@ -59,6 +64,7 @@ struct DesktopSettings {
 
     // UI / Gallery
     GalleryViewMode gallery_mode{GalleryViewMode::ListView};
+    bool show_rom_sidebar{true};
     bool online_covers{true};
     bool check_updates{true};
     int card_zoom{1}; // 0 = compact, 1 = standard, 2 = large
