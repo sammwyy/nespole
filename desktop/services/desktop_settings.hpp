@@ -65,6 +65,9 @@ struct DesktopSettings {
     // UI / Gallery
     GalleryViewMode gallery_mode{GalleryViewMode::ListView};
     bool show_rom_sidebar{true};
+    bool grid_badge_console{true};
+    bool grid_badge_region{true};
+    bool grid_badge_mapper{false};
     bool online_covers{true};
     bool check_updates{true};
     int card_zoom{1}; // 0 = compact, 1 = standard, 2 = large

@@ -29,11 +29,20 @@ struct LibraryGame {
     std::string title;
     std::string filename;
     std::string mapper_label;
+    std::string console_tag;
+    std::string region_tag;
+    std::string mapper_tag;
     nespole::gui::CoverSystem cover_system{nespole::gui::CoverSystem::Nes};
     std::size_t size_bytes{};
     bool favorite{};
     std::uint64_t play_seconds{};
     std::uint64_t last_played{};
+};
+
+struct GridBadgeOptions {
+    bool show_console{true};
+    bool show_region{true};
+    bool show_mapper{false};
 };
 
 class GalleryGridCanvas;
@@ -59,6 +68,8 @@ public:
     void set_view_mode(GalleryViewMode mode);
     void set_inspector_visible(bool visible);
     bool inspector_visible() const { return show_inspector_; }
+    void set_badge_options(GridBadgeOptions opts);
+    GridBadgeOptions badge_options() const { return badge_opts_; }
     void set_card_zoom(int zoom);
     void poll_covers();
     std::size_t visible_count() const { return filtered_indices_.size(); }
@@ -96,7 +107,6 @@ private:
     GalleryGridCanvas* grid_canvas_{};
     wxPanel* empty_panel_{};
 
-    // Right-hand Inspector pane
     wxPanel* inspector_panel_{};
     wxStaticBitmap* insp_cover_{};
     wxStaticText* insp_title_{};
@@ -117,6 +127,7 @@ private:
     std::unordered_map<std::string, wxBitmap> covers_;
     std::unordered_map<std::string, bool> requested_covers_;
     GalleryViewMode mode_{GalleryViewMode::ListView};
+    GridBadgeOptions badge_opts_{};
     bool show_inspector_{true};
     int card_zoom_{1};
 };

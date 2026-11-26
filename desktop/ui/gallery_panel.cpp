@@ -85,13 +85,13 @@ public:
 
 private:
     struct GridMetrics {
-        int card_w{156}, card_h{204}, gap{12}, pad{12}, cols{1};
+        int card_w{152}, card_h{196}, gap{16}, pad{14}, cols{1};
     };
 
     GridMetrics metrics() const {
         GridMetrics m;
-        if (owner_.card_zoom() == 0) { m.card_w = 128; m.card_h = 172; }
-        else if (owner_.card_zoom() == 2) { m.card_w = 192; m.card_h = 248; }
+        if (owner_.card_zoom() == 0) { m.card_w = 122; m.card_h = 162; }
+        else if (owner_.card_zoom() == 2) { m.card_w = 188; m.card_h = 238; }
         const int avail = std::max(1, GetClientSize().x - m.pad * 2 + m.gap);
         m.cols = std::max(1, avail / (m.card_w + m.gap));
         return m;
@@ -188,6 +188,11 @@ private:
         const auto m = metrics();
         const auto& games = owner_.games();
         const auto sel = owner_.selected_filtered_index();
+        const auto bopts = owner_.badge_options();
+
+        wxFont badge_font = dc.GetFont();
+        badge_font.SetPointSize(std::max(7, badge_font.GetPointSize() - 2));
+        badge_font.SetWeight(wxFONTWEIGHT_BOLD);
 
         for (std::size_t i = 0; i < filt.size(); ++i) {
             const wxRect r = card_rect(static_cast<int>(i), m);
@@ -195,35 +200,79 @@ private:
 
             const bool is_sel = sel && *sel == i;
             const auto& g = games[filt[i]];
-            dc.SetBrush(wxBrush(is_sel ? sel_bg : face_bg));
-            dc.SetPen(wxPen(is_sel ? sel_bg : border_col));
-            dc.DrawRectangle(r);
 
-            const wxRect art_box(r.x + 6, r.y + 6, r.width - 12, r.height - 46);
-            dc.SetBrush(wxBrush(win_bg));
-            dc.SetPen(wxPen(border_col));
-            dc.DrawRectangle(art_box);
+            const wxRect art_box(r.x, r.y, r.width, r.height - 30);
+            wxRect thumb_drawn = art_box;
 
             if (const auto* cov = owner_.cover_for(g.rom_id); cov && cov->IsOk()) {
                 const wxBitmap scaled = scale_cover_fit(*cov, art_box.width - 4, art_box.height - 4);
                 if (scaled.IsOk()) {
-                    dc.DrawBitmap(scaled,
-                                  art_box.x + (art_box.width - scaled.GetWidth()) / 2,
-                                  art_box.y + (art_box.height - scaled.GetHeight()) / 2, false);
+                    thumb_drawn = {
+                        art_box.x + (art_box.width - scaled.GetWidth()) / 2,
+                        art_box.y + (art_box.height - scaled.GetHeight()) / 2,
+                        scaled.GetWidth(),
+                        scaled.GetHeight()
+                    };
+                    dc.DrawBitmap(scaled, thumb_drawn.x, thumb_drawn.y, false);
                 }
             } else {
-                const auto badge = nespole::gui::console_badge(g.cover_system);
+                thumb_drawn = {art_box.x + 8, art_box.y + 4, art_box.width - 16, art_box.height - 8};
+                dc.SetBrush(wxBrush(face_bg));
+                dc.SetPen(wxPen(border_col));
+                dc.DrawRectangle(thumb_drawn);
+                dc.SetFont(GetFont());
                 dc.SetTextForeground(txt_fg);
-                const wxString bstr = wx_utf8(badge.label);
-                const auto bext = dc.GetTextExtent(bstr);
-                dc.DrawText(bstr, art_box.x + (art_box.width - bext.x) / 2,
-                            art_box.y + (art_box.height - bext.y) / 2);
+                const wxString ph = wx_utf8(g.console_tag.empty() ? "ROM" : g.console_tag);
+                const auto pext = dc.GetTextExtent(ph);
+                dc.DrawText(ph, thumb_drawn.x + (thumb_drawn.width - pext.x) / 2,
+                            thumb_drawn.y + (thumb_drawn.height - pext.y) / 2);
             }
 
-            dc.SetClippingRegion(r.x + 6, art_box.GetBottom() + 4, r.width - 12, 34);
-            dc.SetTextForeground(is_sel ? sel_fg : txt_fg);
-            const wxString title = (g.favorite ? "* " : "") + wx_utf8(g.title);
-            dc.DrawText(title, r.x + 6, art_box.GetBottom() + 6);
+            if (is_sel) {
+                dc.SetBrush(*wxTRANSPARENT_BRUSH);
+                dc.SetPen(wxPen(sel_bg, 2));
+                dc.DrawRectangle(thumb_drawn.x - 2, thumb_drawn.y - 2,
+                                 thumb_drawn.width + 4, thumb_drawn.height + 4);
+            }
+
+            std::vector<std::string> tags;
+            if (bopts.show_console && !g.console_tag.empty()) tags.push_back(g.console_tag);
+            if (bopts.show_region && !g.region_tag.empty()) tags.push_back(g.region_tag);
+            if (bopts.show_mapper && !g.mapper_tag.empty()) tags.push_back(g.mapper_tag);
+
+            if (!tags.empty()) {
+                dc.SetFont(badge_font);
+                int bx = thumb_drawn.x + 4;
+                const int by = thumb_drawn.y + 4;
+                for (const auto& t : tags) {
+                    const wxString ts = wx_utf8(t);
+                    const auto ext = dc.GetTextExtent(ts);
+                    const int bw = ext.x + 6;
+                    const int bh = ext.y + 2;
+                    if (bx + bw > thumb_drawn.GetRight() - 2) break;
+                    dc.SetBrush(wxBrush(wxColour(22, 24, 28)));
+                    dc.SetPen(wxPen(wxColour(95, 100, 110)));
+                    dc.DrawRectangle(bx, by, bw, bh);
+                    dc.SetTextForeground(*wxWHITE);
+                    dc.DrawText(ts, bx + 3, by + 1);
+                    bx += bw + 3;
+                }
+                dc.SetFont(GetFont());
+            }
+
+            const wxRect text_rect(r.x, art_box.GetBottom() + 4, r.width, 24);
+            dc.SetClippingRegion(text_rect);
+            dc.SetTextForeground(is_sel ? sel_bg : txt_fg);
+            wxString title = (g.favorite ? "* " : "") + wx_utf8(g.title);
+            auto text_ext = dc.GetTextExtent(title);
+            if (text_ext.x > text_rect.width) {
+                while (title.length() > 4 && dc.GetTextExtent(title + "...").x > text_rect.width) {
+                    title.RemoveLast();
+                }
+                title += "...";
+                text_ext = dc.GetTextExtent(title);
+            }
+            dc.DrawText(title, text_rect.x + std::max(0, (text_rect.width - text_ext.x) / 2), text_rect.y + 2);
             dc.DestroyClippingRegion();
         }
     }
@@ -237,7 +286,6 @@ GalleryPanel::GalleryPanel(wxWindow* parent, nespole::gui::CoverLoader& cover_lo
       callbacks_(std::move(callbacks)) {
     auto* root = new wxBoxSizer(wxVERTICAL);
 
-    // Top native filter bar (actions live in the main window toolbar & File menu)
     auto* top_bar = new wxBoxSizer(wxHORIZONTAL);
     search_box_ = new wxSearchCtrl(this, wxID_ANY, wxEmptyString, wxDefaultPosition, {220, -1}, wxTE_PROCESS_ENTER);
     search_box_->SetDescriptiveText("Filter by title, file, or mapper...");
@@ -268,7 +316,6 @@ GalleryPanel::GalleryPanel(wxWindow* parent, nespole::gui::CoverLoader& cover_lo
     top_bar->Add(view_choice_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
     top_bar->Add(summary_label_, 0, wxALIGN_CENTER_VERTICAL);
 
-    // Master-detail splitter: Left = Table/Grid browser, Right = Cartridge Inspector
     splitter_ = new wxSplitterWindow(this, wxID_ANY, wxDefaultPosition, wxDefaultSize,
                                      wxSP_LIVE_UPDATE | wxSP_3DSASH);
     splitter_->SetMinimumPaneSize(220);
@@ -305,7 +352,6 @@ GalleryPanel::GalleryPanel(wxWindow* parent, nespole::gui::CoverLoader& cover_lo
     browser_book_->AddPage(grid_canvas_, "Covers");
     browser_book_->AddPage(empty_panel_, "Empty");
 
-    // Right Inspector Panel
     inspector_panel_ = new wxPanel(splitter_, wxID_ANY);
     auto* insp_sizer = new wxBoxSizer(wxVERTICAL);
     auto* insp_box = new wxStaticBoxSizer(wxVERTICAL, inspector_panel_, "Cartridge Inspector");
@@ -345,7 +391,6 @@ GalleryPanel::GalleryPanel(wxWindow* parent, nespole::gui::CoverLoader& cover_lo
     root->Add(splitter_, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
     SetSizer(root);
 
-    // Event bindings
     search_box_->Bind(wxEVT_TEXT, [this](wxCommandEvent&) { apply_filter(); });
     search_box_->Bind(wxEVT_SEARCHCTRL_CANCEL_BTN, [this](wxCommandEvent&) {
         search_box_->Clear();
@@ -451,6 +496,11 @@ void GalleryPanel::set_inspector_visible(bool visible) {
         }
     }
     Layout();
+}
+
+void GalleryPanel::set_badge_options(GridBadgeOptions opts) {
+    badge_opts_ = opts;
+    grid_canvas_->Refresh(false);
 }
 
 void GalleryPanel::set_card_zoom(int zoom) {

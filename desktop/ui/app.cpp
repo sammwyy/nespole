@@ -10,6 +10,8 @@
 #include "nes/bandai_peripherals.hpp"
 #include "nes/datach.hpp"
 #include "nes/nes.hpp"
+#include "nes/nsf.hpp"
+#include "nes/rom_header.hpp"
 #include "nes/sunsoft.hpp"
 #include "services/audio.hpp"
 #include "services/covers.hpp"
@@ -546,6 +548,11 @@ void MainFrame::create_layout() {
 
     gallery_panel_ = new GalleryPanel(view_stack_, cover_loader_, std::move(cb));
     gallery_panel_->set_inspector_visible(settings_.show_rom_sidebar);
+    gallery_panel_->set_badge_options({
+        settings_.grid_badge_console,
+        settings_.grid_badge_region,
+        settings_.grid_badge_mapper
+    });
     gameplay_canvas_ = new GameplayCanvas(*this);
 
     view_stack_->AddPage(gallery_panel_, "Gallery");
@@ -1203,6 +1210,11 @@ void MainFrame::on_settings_changed(bool rescan_library) {
     update_toolbar_visibility();
     gallery_panel_->set_view_mode(settings_.gallery_mode);
     gallery_panel_->set_inspector_visible(settings_.show_rom_sidebar);
+    gallery_panel_->set_badge_options({
+        settings_.grid_badge_console,
+        settings_.grid_badge_region,
+        settings_.grid_badge_mapper
+    });
     gallery_panel_->set_card_zoom(settings_.card_zoom);
     if (rescan_library) scan_library();
     if (settings_win_ && settings_win_->IsShown()) settings_win_->refresh_from_settings();
@@ -1330,6 +1342,62 @@ void MainFrame::scan_library() {
                             : insp.is_fds ? "FDS Disk"
                             : insp.mapper_name.empty() ? "NES Cartridge"
                             : ("Mapper " + std::to_string(insp.mapper_id) + " (" + insp.mapper_name + ")");
+
+                        // Short console, region (only when actually known), and mapper mini-badge tags
+                        if (insp.is_snes) {
+                            g.console_tag = "SNES";
+                            g.mapper_tag = insp.mapper_name;
+                        } else if (insp.is_fds) {
+                            g.console_tag = "FDS";
+                            g.region_tag = "NTSC";
+                        } else if (nes::is_nsf_image(bytes)) {
+                            g.console_tag = "NSF";
+                            std::string nerr;
+                            if (const auto nsf = nes::parse_nsf_image(bytes, nerr)) {
+                                g.region_tag = (nsf->region_flags & 2) ? "MULTI"
+                                             : (nsf->region_flags & 1) ? "PAL" : "NTSC";
+                                if (nsf->sound_chips) g.mapper_tag = "EXP";
+                            }
+                        } else {
+                            g.console_tag = (g.cover_system == gui::CoverSystem::Famicom) ? "FC" : "NES";
+                            const auto hdr_var = nes::parse_rom_header(bytes);
+                            if (const auto* hdr = std::get_if<nes::RomHeader>(&hdr_var)) {
+                                if (hdr->console == nes::RomConsole::VsSystem) g.console_tag = "VS";
+                                g.mapper_tag = "M" + std::to_string(hdr->mapper);
+                                if (hdr->format == nes::RomFormat::Nes2) {
+                                    switch (hdr->timing) {
+                                    case nes::RomTiming::Ntsc: g.region_tag = "NTSC"; break;
+                                    case nes::RomTiming::Pal: g.region_tag = "PAL"; break;
+                                    case nes::RomTiming::MultiRegion: g.region_tag = "MULTI"; break;
+                                    case nes::RomTiming::Dendy: g.region_tag = "DENDY"; break;
+                                    }
+                                } else if (bytes.size() >= 10 && (bytes[9] & 1u)) {
+                                    g.region_tag = "PAL";
+                                }
+                            }
+                        }
+                        if (g.region_tag.empty()) {
+                            const auto low_fn = lower_str(g.filename);
+                            if (low_fn.find("(e)") != std::string::npos ||
+                                low_fn.find("(europe") != std::string::npos ||
+                                low_fn.find("(pal)") != std::string::npos ||
+                                low_fn.find("(australia") != std::string::npos ||
+                                low_fn.find("(germany") != std::string::npos ||
+                                low_fn.find("(france") != std::string::npos ||
+                                low_fn.find("(spain") != std::string::npos) {
+                                g.region_tag = "PAL";
+                            } else if (low_fn.find("(dendy") != std::string::npos ||
+                                       low_fn.find("(russia") != std::string::npos) {
+                                g.region_tag = "DENDY";
+                            } else if (low_fn.find("(u)") != std::string::npos ||
+                                       low_fn.find("(usa") != std::string::npos ||
+                                       low_fn.find("(japan") != std::string::npos ||
+                                       low_fn.find("(j)") != std::string::npos ||
+                                       low_fn.find("(ntsc)") != std::string::npos ||
+                                       low_fn.find("(world") != std::string::npos) {
+                                g.region_tag = "NTSC";
+                            }
+                        }
                         if (const auto* meta = registry_.find(g.rom_id)) {
                             g.favorite = meta->favorite;
                             g.play_seconds = meta->play_seconds;

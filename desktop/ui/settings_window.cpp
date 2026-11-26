@@ -595,8 +595,17 @@ wxPanel* SettingsWindow::build_interface_page(wxWindow* parent) {
     chrome_box->Add(cb_statusbar_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
     chrome_box->Add(cb_remember_size_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
 
+    auto* badge_box = new wxStaticBoxSizer(wxVERTICAL, page, "Cover Grid Mini-Badges");
+    cb_badge_console_ = new wxCheckBox(page, wxID_ANY, "Show console badge (NES / FC / FDS / NSF / SNES)");
+    cb_badge_region_ = new wxCheckBox(page, wxID_ANY, "Show region badge when present in ROM (NTSC / PAL / Dendy)");
+    cb_badge_mapper_ = new wxCheckBox(page, wxID_ANY, "Show hardware / mapper badge (M0 / M4 / LoROM)");
+    badge_box->Add(cb_badge_console_, 0, wxALL, 6);
+    badge_box->Add(cb_badge_region_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    badge_box->Add(cb_badge_mapper_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+
     sizer->Add(theme_box, 0, wxEXPAND | wxALL, 10);
     sizer->Add(chrome_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    sizer->Add(badge_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
     page->SetSizer(sizer);
 
     ch_theme_mode_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
@@ -634,6 +643,18 @@ wxPanel* SettingsWindow::build_interface_page(wxWindow* parent) {
     });
     cb_remember_size_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
         settings_.remember_window_size = cb_remember_size_->GetValue();
+        notify_changed();
+    });
+    cb_badge_console_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+        settings_.grid_badge_console = cb_badge_console_->GetValue();
+        notify_changed();
+    });
+    cb_badge_region_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+        settings_.grid_badge_region = cb_badge_region_->GetValue();
+        notify_changed();
+    });
+    cb_badge_mapper_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+        settings_.grid_badge_mapper = cb_badge_mapper_->GetValue();
         notify_changed();
     });
 
@@ -836,6 +857,9 @@ void SettingsWindow::refresh_from_settings() {
     cb_hide_tb_ingame_->SetValue(settings_.hide_toolbar_in_game);
     cb_statusbar_->SetValue(settings_.show_statusbar);
     cb_remember_size_->SetValue(settings_.remember_window_size);
+    cb_badge_console_->SetValue(settings_.grid_badge_console);
+    cb_badge_region_->SetValue(settings_.grid_badge_region);
+    cb_badge_mapper_->SetValue(settings_.grid_badge_mapper);
 
     ch_gallery_mode_->SetSelection(settings_.gallery_mode == GalleryViewMode::ListView ? 0 : 1);
     cb_rom_sidebar_->SetValue(settings_.show_rom_sidebar);

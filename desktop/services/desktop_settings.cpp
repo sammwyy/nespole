@@ -122,6 +122,9 @@ void DesktopSettings::load(const std::filesystem::path& file) {
     gallery_mode = doc.value("gallery_mode", int(gallery_mode)) == 1
         ? GalleryViewMode::ListView : GalleryViewMode::GridCards;
     show_rom_sidebar = doc.value("show_rom_sidebar", show_rom_sidebar);
+    grid_badge_console = doc.value("grid_badge_console", grid_badge_console);
+    grid_badge_region = doc.value("grid_badge_region", grid_badge_region);
+    grid_badge_mapper = doc.value("grid_badge_mapper", grid_badge_mapper);
     online_covers = doc.value("online_covers", online_covers);
     check_updates = doc.value("check_updates", check_updates);
     card_zoom = std::clamp(doc.value("card_zoom", card_zoom), 0, 2);
@@ -207,6 +210,9 @@ bool DesktopSettings::save(const std::filesystem::path& file) const {
         {"ram_init_pattern", ram_init_pattern},
         {"gallery_mode", static_cast<int>(gallery_mode)},
         {"show_rom_sidebar", show_rom_sidebar},
+        {"grid_badge_console", grid_badge_console},
+        {"grid_badge_region", grid_badge_region},
+        {"grid_badge_mapper", grid_badge_mapper},
         {"online_covers", online_covers},
         {"check_updates", check_updates},
         {"card_zoom", card_zoom},

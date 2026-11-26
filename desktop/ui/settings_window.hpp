@@ -109,6 +109,9 @@ private:
     wxCheckBox* cb_hide_tb_ingame_{};
     wxCheckBox* cb_statusbar_{};
     wxCheckBox* cb_remember_size_{};
+    wxCheckBox* cb_badge_console_{};
+    wxCheckBox* cb_badge_region_{};
+    wxCheckBox* cb_badge_mapper_{};
 
     wxChoice* ch_gallery_mode_{};
     wxCheckBox* cb_rom_sidebar_{};
