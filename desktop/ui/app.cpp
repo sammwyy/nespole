@@ -95,6 +95,10 @@ enum MenuId {
     IdSpeed100,
     IdSpeed150,
     IdSpeed200,
+    IdTurboRate1,
+    IdTurboRate2,
+    IdTurboRate3,
+    IdTurboRate5,
     IdNextDiskSide,
     IdEjectInsertDisk,
     IdSetDipSwitches,
@@ -320,6 +324,7 @@ private:
     FastScalerCache scaler_;
     wxRect viewport_rect_{0, 0, 256, 240};
     std::array<std::uint16_t, 2> active_pad_mask_{};
+    std::uint64_t turbo_tick_{};
     int cached_toolbar_style_{-1};
     bool frame_dirty_{true};
     float last_frame_ms_{};
@@ -682,6 +687,12 @@ void MainFrame::create_menus() {
     speed_sub->AppendRadioItem(IdSpeed150, "150%");
     speed_sub->AppendRadioItem(IdSpeed200, "200% (Double)");
     emu_menu->AppendSubMenu(speed_sub, "Emulation &Speed");
+    auto* rapid_sub = new wxMenu;
+    rapid_sub->AppendRadioItem(IdTurboRate1, "30 Hz (1 Frame ON / 1 OFF)");
+    rapid_sub->AppendRadioItem(IdTurboRate2, "15 Hz (2 Frames - NES Advantage)");
+    rapid_sub->AppendRadioItem(IdTurboRate3, "10 Hz (3 Frames)");
+    rapid_sub->AppendRadioItem(IdTurboRate5, "6 Hz (5 Frames)");
+    emu_menu->AppendSubMenu(rapid_sub, "&Rapid-Fire / Auto-Tap Speed");
     emu_menu->AppendSeparator();
     auto* cart_sub = new wxMenu;
     cart_sub->Append(IdNextDiskSide, "Switch Next FDS Disk Side\tF6");
@@ -863,6 +874,10 @@ void MainFrame::create_menus() {
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.speed_percent = 100; on_settings_changed(false); }, IdSpeed100);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.speed_percent = 150; on_settings_changed(false); }, IdSpeed150);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.speed_percent = 200; on_settings_changed(false); }, IdSpeed200);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.turbo_fire_frames = 1; on_settings_changed(false); }, IdTurboRate1);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.turbo_fire_frames = 2; on_settings_changed(false); }, IdTurboRate2);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.turbo_fire_frames = 3; on_settings_changed(false); }, IdTurboRate3);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.turbo_fire_frames = 5; on_settings_changed(false); }, IdTurboRate5);
 
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { cycle_fds_disk_side(); }, IdNextDiskSide);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { toggle_fds_disk_eject(); }, IdEjectInsertDisk);
@@ -1254,6 +1269,10 @@ void MainFrame::sync_menu_checks() {
     menu_bar_->Check(IdSpeed100, settings_.speed_percent == 100);
     menu_bar_->Check(IdSpeed150, settings_.speed_percent == 150);
     menu_bar_->Check(IdSpeed200, settings_.speed_percent == 200);
+    menu_bar_->Check(IdTurboRate1, settings_.turbo_fire_frames == 1);
+    menu_bar_->Check(IdTurboRate2, settings_.turbo_fire_frames == 2);
+    menu_bar_->Check(IdTurboRate3, settings_.turbo_fire_frames == 3);
+    menu_bar_->Check(IdTurboRate5, settings_.turbo_fire_frames >= 5);
 
     menu_bar_->Check(IdFullScreen, IsFullScreen());
     menu_bar_->Check(IdAutoResumeToggle, settings_.auto_resume_state);
@@ -2086,17 +2105,31 @@ std::uint16_t MainFrame::poll_joystick_mask(bool snes) const {
 std::uint16_t MainFrame::compute_input_mask(unsigned port) const {
     if (!system_ || is_key_down(WXK_CONTROL)) return 0;
     const bool focused = gameplay_canvas_->HasFocus();
+    const std::size_t p = port & 1u;
+    const bool rapid_pulse = ((turbo_tick_ / static_cast<std::uint64_t>(std::max(1, settings_.turbo_fire_frames))) & 1u) == 0;
     std::uint16_t mask = 0;
     if (focused) {
         if (system_->is_snes()) {
-            const auto& map = settings_.snes_keys[port & 1u];
+            const auto& map = settings_.snes_keys[p];
             for (std::size_t i = 0; i < map.size(); ++i) {
                 if (is_key_down(map[i])) mask |= static_cast<std::uint16_t>(1u << i);
             }
+            if (rapid_pulse) {
+                // SNES turbo slots: 0=B(bit0), 1=Y(bit1), 2=A(bit8), 3=X(bit9)
+                constexpr unsigned kSnesTurboBits[4]{0, 1, 8, 9};
+                for (std::size_t t = 0; t < 4; ++t) {
+                    if (is_key_down(settings_.snes_turbo_keys[p][t]))
+                        mask |= static_cast<std::uint16_t>(1u << kSnesTurboBits[t]);
+                }
+            }
         } else {
-            const auto& map = settings_.nes_keys[port & 1u];
+            const auto& map = settings_.nes_keys[p];
             for (std::size_t i = 0; i < map.size(); ++i) {
                 if (is_key_down(map[i])) mask |= static_cast<std::uint16_t>(1u << i);
+            }
+            if (rapid_pulse) {
+                if (is_key_down(settings_.nes_turbo_keys[p][0])) mask |= (1u << 0); // Turbo A
+                if (is_key_down(settings_.nes_turbo_keys[p][1])) mask |= (1u << 1); // Turbo B
             }
         }
     }
@@ -2140,6 +2173,13 @@ void MainFrame::step_emulation_slice(double elapsed) {
     unsigned ran = 0;
     while (frame_accum_ >= 1.0 && !paused_ && ran < 4) {
         const auto t0 = Clock::now();
+        if (!tas_playback_) {
+            active_pad_mask_[0] = compute_input_mask(0);
+            active_pad_mask_[1] = compute_input_mask(1);
+            system_->set_input(0, active_pad_mask_[0]);
+            system_->set_input(1, active_pad_mask_[1]);
+        }
+        ++turbo_tick_;
         const auto prev_f = system_->debug_state().frames;
         if (tas_playback_) {
             if (tas_playback_->finished()) {

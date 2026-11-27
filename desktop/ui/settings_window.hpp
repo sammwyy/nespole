@@ -11,6 +11,7 @@
 #include <wx/panel.h>
 #include <wx/slider.h>
 #include <wx/spinctrl.h>
+#include <wx/stattext.h>
 #include <wx/textctrl.h>
 
 #include <array>
@@ -32,6 +33,8 @@ enum class SettingsCategory : int {
 };
 
 SettingsCategory parse_settings_category(std::string_view name);
+
+class ControllerDiagramCanvas;
 
 class SettingsWindow final : public wxFrame {
 public:
@@ -81,7 +84,10 @@ private:
     std::array<wxCheckBox*, 8> cb_snes_ch_{};
 
     wxChoice* ch_input_profile_{};
-    wxPanel* input_grid_panel_{};
+    ControllerDiagramCanvas* pad_canvas_{};
+    wxStaticText* lbl_pad_prompt_{};
+    wxSlider* sl_turbo_fire_{};
+    wxStaticText* lbl_turbo_hz_{};
     wxCheckBox* cb_joystick_{};
     wxCheckBox* cb_bg_input_{};
     wxButton* btn_hk_pause_{};

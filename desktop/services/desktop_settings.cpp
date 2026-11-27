@@ -38,8 +38,13 @@ DesktopSettings DesktopSettings::defaults() {
     DesktopSettings s;
     s.nes_keys[0] = {'X', 'Z', KeyShift, KeyReturn, KeyUp, KeyDown, KeyLeft, KeyRight};
     s.nes_keys[1] = {'K', 'J', 'U', 'I', 'W', 'S', 'A', 'D'};
+    s.nes_turbo_keys[0] = {'S', 'A'};
+    s.nes_turbo_keys[1] = {'O', 'L'};
     s.snes_keys[0] = {'Z', 'A', KeyShift, KeyReturn, KeyUp, KeyDown, KeyLeft, KeyRight, 'X', 'S', 'Q', 'W'};
     s.snes_keys[1] = {'J', 'H', 'U', 'I', 'W', 'S', 'A', 'D', 'K', 'L', 'Y', 'O'};
+    s.snes_turbo_keys[0] = {'C', 'D', 'V', 'F'};
+    s.snes_turbo_keys[1] = {0, 0, 0, 0};
+    s.turbo_fire_frames = 2;
     s.hotkey_pause = KeyEscape;
     s.hotkey_fast_forward = KeyTab;
     s.hotkey_save_state = KeyF5;
@@ -140,6 +145,14 @@ void DesktopSettings::load(const std::filesystem::path& file) {
             }
         }
     }
+    if (doc.contains("nes_turbo_keys") && doc["nes_turbo_keys"].is_array() && doc["nes_turbo_keys"].size() == 2) {
+        for (std::size_t p = 0; p < 2; ++p) {
+            const auto& arr = doc["nes_turbo_keys"][p];
+            if (arr.is_array() && arr.size() == 2) {
+                for (std::size_t i = 0; i < 2; ++i) if (arr[i].is_number_integer()) nes_turbo_keys[p][i] = arr[i].get<int>();
+            }
+        }
+    }
     if (doc.contains("snes_keys") && doc["snes_keys"].is_array() && doc["snes_keys"].size() == 2) {
         for (std::size_t p = 0; p < 2; ++p) {
             const auto& arr = doc["snes_keys"][p];
@@ -148,6 +161,15 @@ void DesktopSettings::load(const std::filesystem::path& file) {
             }
         }
     }
+    if (doc.contains("snes_turbo_keys") && doc["snes_turbo_keys"].is_array() && doc["snes_turbo_keys"].size() == 2) {
+        for (std::size_t p = 0; p < 2; ++p) {
+            const auto& arr = doc["snes_turbo_keys"][p];
+            if (arr.is_array() && arr.size() == 4) {
+                for (std::size_t i = 0; i < 4; ++i) if (arr[i].is_number_integer()) snes_turbo_keys[p][i] = arr[i].get<int>();
+            }
+        }
+    }
+    turbo_fire_frames = std::clamp(doc.value("turbo_fire_frames", turbo_fire_frames), 1, 12);
 
     hotkey_pause = doc.value("hotkey_pause", hotkey_pause);
     hotkey_fast_forward = doc.value("hotkey_fast_forward", hotkey_fast_forward);
@@ -220,7 +242,10 @@ bool DesktopSettings::save(const std::filesystem::path& file) const {
         {"window_width", window_width},
         {"window_height", window_height},
         {"nes_keys", nes_keys},
+        {"nes_turbo_keys", nes_turbo_keys},
         {"snes_keys", snes_keys},
+        {"snes_turbo_keys", snes_turbo_keys},
+        {"turbo_fire_frames", turbo_fire_frames},
         {"hotkey_pause", hotkey_pause},
         {"hotkey_fast_forward", hotkey_fast_forward},
         {"hotkey_save_state", hotkey_save_state},

@@ -4,9 +4,11 @@
 #include "ui/wx_helpers.hpp"
 
 #include <wx/button.h>
+#include <wx/dcbuffer.h>
 #include <wx/dialog.h>
 #include <wx/dirdlg.h>
 #include <wx/filedlg.h>
+#include <wx/settings.h>
 #include <wx/sizer.h>
 #include <wx/statbox.h>
 #include <wx/stattext.h>
@@ -14,6 +16,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <unordered_set>
 
 namespace nespole::desktop {
 namespace {
@@ -72,6 +75,394 @@ private:
 };
 
 }
+
+
+class ControllerDiagramCanvas final : public wxPanel {
+public:
+    struct Hotspot {
+        std::string label;
+        wxRect hit;
+        int* binding{};
+        bool round{};
+        bool turbo{};
+    };
+
+    ControllerDiagramCanvas(wxWindow* parent, DesktopSettings& settings,
+                            std::function<void()> on_changed,
+                            std::function<void(const wxString&)> on_status)
+        : wxPanel(parent, wxID_ANY, wxDefaultPosition, {560, 226},
+                  wxFULL_REPAINT_ON_RESIZE | wxWANTS_CHARS | wxBORDER_THEME),
+          settings_(settings),
+          on_changed_(std::move(on_changed)),
+          on_status_(std::move(on_status)) {
+        SetBackgroundStyle(wxBG_STYLE_PAINT);
+        Bind(wxEVT_PAINT, &ControllerDiagramCanvas::OnPaint, this);
+        Bind(wxEVT_SIZE, [this](wxSizeEvent& ev) { rebuild_hotspots(); Refresh(false); ev.Skip(); });
+        Bind(wxEVT_MOTION, &ControllerDiagramCanvas::OnMotion, this);
+        Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent&) {
+            if (hover_idx_ != -1) { hover_idx_ = -1; Refresh(false); }
+        });
+        Bind(wxEVT_LEFT_DOWN, &ControllerDiagramCanvas::OnLeftDown, this);
+        Bind(wxEVT_RIGHT_UP, &ControllerDiagramCanvas::OnRightUp, this);
+        Bind(wxEVT_KEY_DOWN, &ControllerDiagramCanvas::OnKeyDown, this);
+        Bind(wxEVT_KEY_UP, &ControllerDiagramCanvas::OnKeyUp, this);
+        Bind(wxEVT_KILL_FOCUS, [this](wxFocusEvent& ev) {
+            held_keys_.clear();
+            if (listening_idx_ >= 0) {
+                listening_idx_ = -1;
+                wizard_mode_ = false;
+                update_prompt();
+            }
+            Refresh(false);
+            ev.Skip();
+        });
+        rebuild_hotspots();
+    }
+
+    void set_profile(int profile) {
+        profile_ = std::clamp(profile, 0, 3);
+        listening_idx_ = -1;
+        wizard_mode_ = false;
+        hover_idx_ = -1;
+        rebuild_hotspots();
+        update_prompt();
+        Refresh(false);
+    }
+
+    void start_wizard() {
+        SetFocus();
+        rebuild_hotspots();
+        if (spots_.empty()) return;
+        wizard_mode_ = true;
+        listening_idx_ = 0;
+        update_prompt();
+        Refresh(false);
+    }
+
+    void clear_profile_bindings() {
+        const bool snes = profile_ >= 2;
+        const std::size_t p = static_cast<std::size_t>(profile_ % 2);
+        if (snes) {
+            settings_.snes_keys[p].fill(0);
+            settings_.snes_turbo_keys[p].fill(0);
+        } else {
+            settings_.nes_keys[p].fill(0);
+            settings_.nes_turbo_keys[p].fill(0);
+        }
+        listening_idx_ = -1;
+        wizard_mode_ = false;
+        update_prompt();
+        if (on_changed_) on_changed_();
+        Refresh(false);
+    }
+
+private:
+    void update_prompt() {
+        if (!on_status_) return;
+        if (listening_idx_ >= 0 && static_cast<std::size_t>(listening_idx_) < spots_.size()) {
+            const auto& sp = spots_[static_cast<std::size_t>(listening_idx_)];
+            on_status_(wxString::Format("Press any key for '%s'%s  (Esc to cancel)",
+                wx_utf8(sp.label), wizard_mode_ ? "  [Wizard]" : ""));
+        } else if (hover_idx_ >= 0 && static_cast<std::size_t>(hover_idx_) < spots_.size()) {
+            const auto& sp = spots_[static_cast<std::size_t>(hover_idx_)];
+            on_status_(wxString::Format("%s  ->  [%s]   (Left-click to rebind, Right-click to unbind)",
+                wx_utf8(sp.label), wx_utf8(key_code_label(*sp.binding))));
+        } else {
+            on_status_("Click any button on the controller to bind a key, right-click to clear, or press keys to test live.");
+        }
+    }
+
+    void rebuild_hotspots() {
+        spots_.clear();
+        const auto sz = GetClientSize();
+        const bool snes = profile_ >= 2;
+        const std::size_t p = static_cast<std::size_t>(profile_ % 2);
+
+        const int cw = snes ? 470 : 456;
+        const int ch = snes ? 196 : 186;
+        const int x0 = std::max(8, (sz.x - cw) / 2);
+        const int y0 = std::max(6, (sz.y - ch) / 2);
+        body_rect_ = {x0, y0, cw, ch};
+
+        if (!snes) {
+            // NES order in wizard: Up, Down, Left, Right, Select, Start, B, A, Turbo B, Turbo A
+            auto& k = settings_.nes_keys[p];
+            auto& tk = settings_.nes_turbo_keys[p];
+            // D-Pad cross centered around (x0 + 82, y0 + 102)
+            const int dx = x0 + 46, dy = y0 + 64;
+            spots_.push_back({"D-Pad Up",    {dx + 28, dy + 0,  30, 30}, &k[4], false, false});
+            spots_.push_back({"D-Pad Down",  {dx + 28, dy + 58, 30, 30}, &k[5], false, false});
+            spots_.push_back({"D-Pad Left",  {dx + 0,  dy + 29, 30, 30}, &k[6], false, false});
+            spots_.push_back({"D-Pad Right", {dx + 56, dy + 29, 30, 30}, &k[7], false, false});
+
+            // Select & Start pills in center recessed bay
+            spots_.push_back({"Select",      {x0 + 168, y0 + 122, 52, 22}, &k[2], false, false});
+            spots_.push_back({"Start",       {x0 + 232, y0 + 122, 52, 22}, &k[3], false, false});
+
+            // Classic B & A concave buttons on right + Turbo B & Turbo A pads above them
+            spots_.push_back({"B Button",    {x0 + 314, y0 + 108, 48, 48}, &k[1], true,  false});
+            spots_.push_back({"A Button",    {x0 + 378, y0 + 108, 48, 48}, &k[0], true,  false});
+            spots_.push_back({"Turbo B",     {x0 + 312, y0 + 54,  52, 26}, &tk[1], false, true});
+            spots_.push_back({"Turbo A",     {x0 + 376, y0 + 54,  52, 26}, &tk[0], false, true});
+        } else {
+            // SNES: L, R, Up, Down, Left, Right, Select, Start, Y, B, X, A, Turbo Y, Turbo B, Turbo X, Turbo A
+            auto& k = settings_.snes_keys[p];
+            auto& tk = settings_.snes_turbo_keys[p];
+            spots_.push_back({"L Shoulder",  {x0 + 38,  y0 + 6,  92, 22}, &k[10], false, false});
+            spots_.push_back({"R Shoulder",  {x0 + cw - 130, y0 + 6, 92, 22}, &k[11], false, false});
+
+            const int dx = x0 + 46, dy = y0 + 68;
+            spots_.push_back({"D-Pad Up",    {dx + 28, dy + 0,  28, 28}, &k[4], false, false});
+            spots_.push_back({"D-Pad Down",  {dx + 28, dy + 54, 28, 28}, &k[5], false, false});
+            spots_.push_back({"D-Pad Left",  {dx + 0,  dy + 27, 28, 28}, &k[6], false, false});
+            spots_.push_back({"D-Pad Right", {dx + 56, dy + 27, 28, 28}, &k[7], false, false});
+
+            spots_.push_back({"Select",      {x0 + 172, y0 + 118, 48, 20}, &k[2], false, false});
+            spots_.push_back({"Start",       {x0 + 230, y0 + 118, 48, 20}, &k[3], false, false});
+
+            // Diamond X (top), Y (left), A (right), B (bottom)
+            const int cx = x0 + 368, cy = y0 + 106;
+            spots_.push_back({"Y Button",    {cx - 56, cy - 18, 36, 36}, &k[1], true, false});
+            spots_.push_back({"B Button",    {cx - 18, cy + 16, 36, 36}, &k[0], true, false});
+            spots_.push_back({"X Button",    {cx - 18, cy - 52, 36, 36}, &k[9], true, false});
+            spots_.push_back({"A Button",    {cx + 20, cy - 18, 36, 36}, &k[8], true, false});
+
+            // Compact Turbo row along bottom center
+            spots_.push_back({"Turbo B",     {x0 + 148, y0 + 156, 44, 22}, &tk[0], false, true});
+            spots_.push_back({"Turbo Y",     {x0 + 196, y0 + 156, 44, 22}, &tk[1], false, true});
+            spots_.push_back({"Turbo A",     {x0 + 244, y0 + 156, 44, 22}, &tk[2], false, true});
+            spots_.push_back({"Turbo X",     {x0 + 292, y0 + 156, 44, 22}, &tk[3], false, true});
+        }
+    }
+
+    int hit_spot(const wxPoint& pt) const {
+        for (std::size_t i = 0; i < spots_.size(); ++i) {
+            if (spots_[i].hit.Contains(pt)) return static_cast<int>(i);
+        }
+        return -1;
+    }
+
+    void OnMotion(wxMouseEvent& ev) {
+        const int idx = hit_spot(ev.GetPosition());
+        if (idx != hover_idx_) {
+            hover_idx_ = idx;
+            SetCursor(hover_idx_ >= 0 ? wxCursor(wxCURSOR_HAND) : wxNullCursor);
+            update_prompt();
+            Refresh(false);
+        }
+        ev.Skip();
+    }
+
+    void OnLeftDown(wxMouseEvent& ev) {
+        SetFocus();
+        const int idx = hit_spot(ev.GetPosition());
+        if (idx >= 0) {
+            wizard_mode_ = false;
+            listening_idx_ = idx;
+        } else {
+            listening_idx_ = -1;
+            wizard_mode_ = false;
+        }
+        update_prompt();
+        Refresh(false);
+    }
+
+    void OnRightUp(wxMouseEvent& ev) {
+        const int idx = hit_spot(ev.GetPosition());
+        if (idx >= 0 && spots_[static_cast<std::size_t>(idx)].binding) {
+            *spots_[static_cast<std::size_t>(idx)].binding = 0;
+            listening_idx_ = -1;
+            wizard_mode_ = false;
+            update_prompt();
+            if (on_changed_) on_changed_();
+            Refresh(false);
+        }
+    }
+
+    void OnKeyDown(wxKeyEvent& ev) {
+        const int k = normalize_captured_key(ev.GetKeyCode());
+        if (listening_idx_ >= 0 && static_cast<std::size_t>(listening_idx_) < spots_.size()) {
+            if (k == WXK_ESCAPE) {
+                listening_idx_ = -1;
+                wizard_mode_ = false;
+            } else if (k != WXK_NONE) {
+                *spots_[static_cast<std::size_t>(listening_idx_)].binding = k;
+                if (on_changed_) on_changed_();
+                if (wizard_mode_ && static_cast<std::size_t>(listening_idx_ + 1) < spots_.size()) {
+                    ++listening_idx_;
+                } else {
+                    listening_idx_ = -1;
+                    wizard_mode_ = false;
+                }
+            }
+            update_prompt();
+            Refresh(false);
+            return;
+        }
+        if (k != WXK_NONE) {
+            held_keys_.insert(k);
+            Refresh(false);
+        }
+        ev.Skip();
+    }
+
+    void OnKeyUp(wxKeyEvent& ev) {
+        const int k = normalize_captured_key(ev.GetKeyCode());
+        if (held_keys_.erase(k)) Refresh(false);
+        ev.Skip();
+    }
+
+    void OnPaint(wxPaintEvent&) {
+        wxAutoBufferedPaintDC dc(this);
+        const auto sz = GetClientSize();
+        const wxColour win_bg = wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOW);
+        dc.SetBrush(wxBrush(win_bg));
+        dc.SetPen(*wxTRANSPARENT_PEN);
+        dc.DrawRectangle(0, 0, sz.x, sz.y);
+
+        const bool snes = profile_ >= 2;
+        const wxRect b = body_rect_;
+
+        if (!snes) {
+            // Classic NES-004 Rectangular Controller Shell
+            dc.SetBrush(wxBrush(wxColour(210, 212, 216)));
+            dc.SetPen(wxPen(wxColour(110, 114, 122), 2));
+            dc.DrawRoundedRectangle(b, 8);
+
+            // Inner dark charcoal faceplate
+            const wxRect face(b.x + 12, b.y + 16, b.width - 24, b.height - 28);
+            dc.SetBrush(wxBrush(wxColour(42, 44, 48)));
+            dc.SetPen(wxPen(wxColour(25, 26, 30), 1));
+            dc.DrawRoundedRectangle(face, 4);
+
+            // Classic center horizontal silver/gray ribs + Select/Start bay
+            dc.SetBrush(wxBrush(wxColour(150, 152, 158)));
+            dc.SetPen(*wxTRANSPARENT_PEN);
+            for (int ry : {24, 44, 64, 84}) {
+                dc.DrawRoundedRectangle(b.x + 158, b.y + ry, 136, 12, 2);
+            }
+            // Select/Start recessed light-gray well
+            dc.SetBrush(wxBrush(wxColour(198, 200, 204)));
+            dc.DrawRoundedRectangle(b.x + 158, b.y + 112, 136, 42, 4);
+
+            // Red retro accent label at top-right of faceplate
+            wxFont logo_f = GetFont();
+            logo_f.SetPointSize(std::max(8, logo_f.GetPointSize() - 1));
+            logo_f.SetWeight(wxFONTWEIGHT_BOLD);
+            dc.SetFont(logo_f);
+            dc.SetTextForeground(wxColour(220, 48, 48));
+            dc.DrawText(profile_ == 0 ? "NES  PORT 1" : "NES  PORT 2", b.x + 314, b.y + 24);
+
+            // D-Pad light bezel cross + center pivot
+            const int dx = b.x + 46, dy = b.y + 64;
+            dc.SetBrush(wxBrush(wxColour(185, 188, 194)));
+            dc.DrawRectangle(dx + 25, dy - 3, 36, 94);
+            dc.DrawRectangle(dx - 3, dy + 26, 92, 36);
+            dc.SetBrush(wxBrush(wxColour(54, 56, 62)));
+            dc.DrawRectangle(dx + 28, dy + 29, 30, 30);
+
+            // Light-gray square bezels around B and A
+            dc.SetBrush(wxBrush(wxColour(208, 210, 214)));
+            dc.DrawRoundedRectangle(b.x + 310, b.y + 104, 56, 56, 5);
+            dc.DrawRoundedRectangle(b.x + 374, b.y + 104, 56, 56, 5);
+        } else {
+            // Classic SNS-005 Rounded SNES Controller Shell
+            dc.SetBrush(wxBrush(wxColour(175, 178, 186)));
+            dc.SetPen(wxPen(wxColour(105, 108, 118), 2));
+            dc.DrawRoundedRectangle(b.x + 34, b.y + 2, 100, 28, 6);
+            dc.DrawRoundedRectangle(b.x + b.width - 134, b.y + 2, 100, 28, 6);
+
+            dc.SetBrush(wxBrush(wxColour(212, 214, 220)));
+            dc.DrawRoundedRectangle(b.x + 56, b.y + 24, b.width - 112, b.height - 34, 18);
+            dc.DrawCircle(b.x + 92, b.y + 106, 82);
+            dc.DrawCircle(b.x + b.width - 92, b.y + 106, 82);
+            // Re-fill center seam cleanly
+            dc.SetPen(*wxTRANSPARENT_PEN);
+            dc.DrawRectangle(b.x + 88, b.y + 26, b.width - 176, b.height - 38);
+
+            // Right face dark-gray circle
+            dc.SetBrush(wxBrush(wxColour(142, 145, 154)));
+            dc.DrawCircle(b.x + 368, b.y + 106, 66);
+
+            // D-Pad recessed circle + center
+            dc.SetBrush(wxBrush(wxColour(192, 195, 202)));
+            dc.DrawCircle(b.x + 88, b.y + 109, 54);
+            dc.SetBrush(wxBrush(wxColour(58, 60, 66)));
+            dc.DrawRectangle(b.x + 74, b.y + 95, 28, 28);
+
+            wxFont logo_f = GetFont();
+            logo_f.SetPointSize(std::max(8, logo_f.GetPointSize() - 1));
+            logo_f.SetWeight(wxFONTWEIGHT_BOLD);
+            dc.SetFont(logo_f);
+            dc.SetTextForeground(wxColour(70, 72, 80));
+            dc.DrawText(profile_ == 2 ? "SUPER NES  PORT 1" : "SUPER NES  PORT 2", b.x + 168, b.y + 42);
+        }
+
+        // Draw every interactive hotspot + its bound key badge
+        wxFont key_f = GetFont();
+        key_f.SetPointSize(std::max(8, key_f.GetPointSize() - 1));
+        key_f.SetWeight(wxFONTWEIGHT_BOLD);
+        dc.SetFont(key_f);
+
+        for (std::size_t i = 0; i < spots_.size(); ++i) {
+            const auto& sp = spots_[i];
+            const bool is_listen = (listening_idx_ == static_cast<int>(i));
+            const bool is_hover = (hover_idx_ == static_cast<int>(i));
+            const int bound = sp.binding ? *sp.binding : 0;
+            const bool is_pressed = bound > 0 && held_keys_.contains(bound);
+
+            wxColour fill(62, 65, 72);
+            if (sp.round) {
+                if (snes && (sp.label == "X Button" || sp.label == "Y Button")) fill = wxColour(142, 126, 206);
+                else if (snes) fill = wxColour(94, 68, 176);
+                else fill = wxColour(208, 38, 38);
+            } else if (sp.turbo) {
+                fill = wxColour(178, 72, 34);
+            }
+            if (is_pressed) fill = wxColour(56, 208, 98);
+            if (is_listen) fill = wxColour(238, 168, 34);
+
+            const wxColour ring = is_listen ? wxColour(255, 230, 120)
+                                : is_hover ? wxColour(90, 175, 255)
+                                : wxColour(28, 30, 34);
+
+            dc.SetBrush(wxBrush(fill));
+            dc.SetPen(wxPen(ring, (is_listen || is_hover) ? 2 : 1));
+            if (sp.round) {
+                dc.DrawCircle(sp.hit.x + sp.hit.width / 2, sp.hit.y + sp.hit.height / 2, sp.hit.width / 2);
+            } else {
+                dc.DrawRoundedRectangle(sp.hit, sp.turbo ? 6 : 4);
+            }
+
+            wxString ktxt = is_listen ? "..." : wx_utf8(key_code_label(bound));
+            if (ktxt == "Unbound") ktxt = "-";
+            else if (ktxt == "Shift") ktxt = "Shf";
+            else if (ktxt == "Enter") ktxt = "Ent";
+            else if (ktxt == "Space") ktxt = "Spc";
+            else if (ktxt == "Escape") ktxt = "Esc";
+            else if (ktxt == "Backspace") ktxt = "Bksp";
+
+            if (sp.turbo && !is_listen) ktxt = "T:" + ktxt;
+
+            dc.SetTextForeground(*wxWHITE);
+            const auto ext = dc.GetTextExtent(ktxt);
+            dc.DrawText(ktxt,
+                        sp.hit.x + (sp.hit.width - ext.x) / 2,
+                        sp.hit.y + (sp.hit.height - ext.y) / 2);
+        }
+    }
+
+    DesktopSettings& settings_;
+    std::function<void()> on_changed_;
+    std::function<void(const wxString&)> on_status_;
+    int profile_{0};
+    int hover_idx_{-1};
+    int listening_idx_{-1};
+    bool wizard_mode_{false};
+    wxRect body_rect_{};
+    std::vector<Hotspot> spots_;
+    std::unordered_set<int> held_keys_;
+};
 
 SettingsCategory parse_settings_category(std::string_view name) {
     const auto n = lower_str(std::string(name));
@@ -339,7 +730,7 @@ wxPanel* SettingsWindow::build_input_page(wxWindow* parent) {
     auto* sizer = new wxBoxSizer(wxVERTICAL);
 
     auto* top_row = new wxBoxSizer(wxHORIZONTAL);
-    top_row->Add(new wxStaticText(page, wxID_ANY, "Controller Port:"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    top_row->Add(new wxStaticText(page, wxID_ANY, "Controller:"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
     wxArrayString profiles;
     profiles.Add("NES / Famicom - Port 1");
     profiles.Add("NES / Famicom - Port 2");
@@ -347,18 +738,37 @@ wxPanel* SettingsWindow::build_input_page(wxWindow* parent) {
     profiles.Add("SNES - Port 2");
     ch_input_profile_ = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, profiles);
     ch_input_profile_->SetSelection(0);
-    top_row->Add(ch_input_profile_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 16);
+    top_row->Add(ch_input_profile_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
 
-    cb_joystick_ = new wxCheckBox(page, wxID_ANY, "Enable gamepad (Port 1)");
-    cb_bg_input_ = new wxCheckBox(page, wxID_ANY, "Allow gamepad while unfocused");
-    top_row->Add(cb_joystick_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
+    auto* btn_wizard = new wxButton(page, wxID_ANY, "Map All Wizard");
+    auto* btn_clear = new wxButton(page, wxID_ANY, "Clear Pad");
+    top_row->Add(btn_wizard, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
+    top_row->Add(btn_clear, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
+
+    cb_joystick_ = new wxCheckBox(page, wxID_ANY, "Gamepad (P1)");
+    cb_bg_input_ = new wxCheckBox(page, wxID_ANY, "Background input");
+    top_row->Add(cb_joystick_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     top_row->Add(cb_bg_input_, 0, wxALIGN_CENTER_VERTICAL);
-    sizer->Add(top_row, 0, wxEXPAND | wxALL, 10);
+    sizer->Add(top_row, 0, wxEXPAND | wxALL, 8);
 
-    auto* pad_box = new wxStaticBoxSizer(wxVERTICAL, page, "Button Mapping (click button to rebind)");
-    input_grid_panel_ = new wxPanel(page, wxID_ANY);
-    pad_box->Add(input_grid_panel_, 1, wxEXPAND | wxALL, 8);
-    sizer->Add(pad_box, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    auto* pad_box = new wxStaticBoxSizer(wxVERTICAL, page, "Interactive Controller & Rapid-Fire Mapper");
+    lbl_pad_prompt_ = new wxStaticText(page, wxID_ANY,
+        "Click any button on the controller to bind a key, right-click to clear, or press keys to test live.");
+    pad_canvas_ = new ControllerDiagramCanvas(page, settings_,
+        [this]() { notify_changed(); },
+        [this](const wxString& msg) { if (lbl_pad_prompt_) lbl_pad_prompt_->SetLabel(msg); });
+
+    auto* turbo_row = new wxBoxSizer(wxHORIZONTAL);
+    turbo_row->Add(new wxStaticText(page, wxID_ANY, "Auto-Tap / Rapid-Fire Rate:"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
+    sl_turbo_fire_ = new wxSlider(page, wxID_ANY, 2, 1, 10, wxDefaultPosition, {160, -1});
+    lbl_turbo_hz_ = new wxStaticText(page, wxID_ANY, "15.0 Hz (2 frames ON / 2 OFF)");
+    turbo_row->Add(sl_turbo_fire_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
+    turbo_row->Add(lbl_turbo_hz_, 1, wxALIGN_CENTER_VERTICAL);
+
+    pad_box->Add(pad_canvas_, 1, wxEXPAND | wxALL, 6);
+    pad_box->Add(lbl_pad_prompt_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    pad_box->Add(turbo_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    sizer->Add(pad_box, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
 
     auto* hk_box = new wxStaticBoxSizer(wxVERTICAL, page, "Global Shortcuts");
     auto* hk_grid = new wxFlexGridSizer(5, 4, 10);
@@ -380,12 +790,19 @@ wxPanel* SettingsWindow::build_input_page(wxWindow* parent) {
     make_hk("Quick Save", btn_hk_save_, settings_.hotkey_save_state);
     make_hk("Quick Load", btn_hk_load_, settings_.hotkey_load_state);
     make_hk("Soft Reset", btn_hk_reset_, settings_.hotkey_reset);
-    hk_box->Add(hk_grid, 0, wxEXPAND | wxALL, 8);
+    hk_box->Add(hk_grid, 0, wxEXPAND | wxALL, 6);
 
-    sizer->Add(hk_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    sizer->Add(hk_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
     page->SetSizer(sizer);
 
     ch_input_profile_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) { refresh_input_buttons(); });
+    btn_wizard->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { if (pad_canvas_) pad_canvas_->start_wizard(); });
+    btn_clear->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { if (pad_canvas_) pad_canvas_->clear_profile_bindings(); });
+    sl_turbo_fire_->Bind(wxEVT_SLIDER, [this](wxCommandEvent&) {
+        settings_.turbo_fire_frames = std::clamp(sl_turbo_fire_->GetValue(), 1, 10);
+        refresh_input_buttons();
+        notify_changed();
+    });
     cb_joystick_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
         settings_.enable_joystick = cb_joystick_->GetValue();
         notify_changed();
@@ -399,36 +816,17 @@ wxPanel* SettingsWindow::build_input_page(wxWindow* parent) {
 }
 
 void SettingsWindow::refresh_input_buttons() {
-    if (!input_grid_panel_) return;
-    input_grid_panel_->DestroyChildren();
-    auto* grid = new wxFlexGridSizer(4, 8, 12);
-    grid->AddGrowableCol(1, 1);
-    grid->AddGrowableCol(3, 1);
-
-    const int prof = ch_input_profile_ ? ch_input_profile_->GetSelection() : 0;
-    const bool is_snes = prof >= 2;
-    const std::size_t port = static_cast<std::size_t>(prof % 2);
-    const std::size_t count = is_snes ? snes_btn_names.size() : nes_btn_names.size();
-
-    for (std::size_t i = 0; i < count; ++i) {
-        const char* bname = is_snes ? snes_btn_names[i] : nes_btn_names[i];
-        const int cur = is_snes ? settings_.snes_keys[port][i] : settings_.nes_keys[port][i];
-        auto* lbl = new wxStaticText(input_grid_panel_, wxID_ANY, wxString(bname) + ":");
-        auto* btn = new wxButton(input_grid_panel_, wxID_ANY, wx_utf8(key_code_label(cur)), wxDefaultPosition, {110, -1});
-        btn->Bind(wxEVT_BUTTON, [this, is_snes, port, i, bname](wxCommandEvent&) {
-            int& slot = is_snes ? settings_.snes_keys[port][i] : settings_.nes_keys[port][i];
-            slot = prompt_key_capture(bname, slot);
-            refresh_input_buttons();
-            notify_changed();
-        });
-        grid->Add(lbl, 0, wxALIGN_CENTER_VERTICAL);
-        grid->Add(btn, 0, wxEXPAND);
+    if (pad_canvas_ && ch_input_profile_) {
+        pad_canvas_->set_profile(ch_input_profile_->GetSelection());
     }
-
-    input_grid_panel_->SetSizer(grid);
-    input_grid_panel_->Layout();
-    input_grid_panel_->GetParent()->Layout();
-
+    if (sl_turbo_fire_) {
+        const int f = std::clamp(settings_.turbo_fire_frames, 1, 10);
+        sl_turbo_fire_->SetValue(f);
+        if (lbl_turbo_hz_) {
+            lbl_turbo_hz_->SetLabel(wxString::Format("%.1f Hz  (%d frame%s ON / %d OFF)",
+                30.0 / f, f, f == 1 ? "" : "s", f));
+        }
+    }
     if (btn_hk_pause_) btn_hk_pause_->SetLabel(wx_utf8(key_code_label(settings_.hotkey_pause)));
     if (btn_hk_ff_) btn_hk_ff_->SetLabel(wx_utf8(key_code_label(settings_.hotkey_fast_forward)));
     if (btn_hk_save_) btn_hk_save_->SetLabel(wx_utf8(key_code_label(settings_.hotkey_save_state)));

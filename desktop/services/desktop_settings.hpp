@@ -77,7 +77,10 @@ struct DesktopSettings {
 
     // Input (wxKeyCode values; defaults initialized by make_default_settings())
     std::array<std::array<int, 8>, 2> nes_keys{};
+    std::array<std::array<int, 2>, 2> nes_turbo_keys{};  // [port][0=Turbo A, 1=Turbo B]
     std::array<std::array<int, 12>, 2> snes_keys{};
+    std::array<std::array<int, 4>, 2> snes_turbo_keys{}; // [port][0=Turbo B, 1=Turbo Y, 2=Turbo A, 3=Turbo X]
+    int turbo_fire_frames{2};                            // half-period in frames: 1=30Hz, 2=15Hz, 3=10Hz, ...
     int hotkey_pause{};
     int hotkey_fast_forward{};
     int hotkey_save_state{};
