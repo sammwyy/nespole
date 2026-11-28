@@ -200,6 +200,31 @@ void Snes::set_input(unsigned port, std::uint16_t mask) {
         (port ? s->input2 : s->input1)->currentState = mask & 0xfff;
 }
 
+void Snes::set_port_device(unsigned port, SnesPortDevice dev) {
+    auto* s = hw_->machine;
+    if (port < 2) {
+        auto* in = port ? s->input2 : s->input1;
+        in->type = static_cast<std::uint8_t>(dev);
+    }
+}
+
+SnesPortDevice Snes::port_device(unsigned port) const {
+    const auto* s = hw_->machine;
+    if (port >= 2) return SnesPortDevice::Unplugged;
+    return static_cast<SnesPortDevice>((port ? s->input2 : s->input1)->type);
+}
+
+void Snes::set_pointer(int x, int y, int dx, int dy, std::uint8_t buttons) {
+    auto* s = hw_->machine;
+    for (auto* in : {s->input1, s->input2}) {
+        in->pointerX = static_cast<std::int16_t>(x);
+        in->pointerY = static_cast<std::int16_t>(y);
+        in->deltaX = static_cast<std::int16_t>(std::clamp(in->deltaX + dx, -127, 127));
+        in->deltaY = static_cast<std::int16_t>(std::clamp(in->deltaY + dy, -127, 127));
+        in->extraButtons = buttons;
+    }
+}
+
 DebugState Snes::debug_state() const {
     const auto* s = hw_->machine;
     if (!s->cart->rom) return {};

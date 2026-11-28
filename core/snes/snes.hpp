@@ -5,6 +5,14 @@
 #include <memory>
 
 namespace nespole::snes {
+
+enum class SnesPortDevice : std::uint8_t {
+    Unplugged = 0,
+    Joypad = 1,
+    Mouse = 2,
+    SuperScope = 3,
+};
+
 class Snes final : public System {
 public:
     Snes();
@@ -23,6 +31,9 @@ public:
     std::span<const std::uint8_t> framebuffer() const override { return pixels_; }
     std::span<const float> audio_samples() const override { return samples_; }
     void set_input(unsigned, std::uint16_t) override;
+    void set_port_device(unsigned port, SnesPortDevice dev);
+    SnesPortDevice port_device(unsigned port) const;
+    void set_pointer(int x, int y, int dx, int dy, std::uint8_t buttons);
     DebugState debug_state() const override;
     std::uint8_t peek(std::uint32_t) const override;
     void step(Step) override;

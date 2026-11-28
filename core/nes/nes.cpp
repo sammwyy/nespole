@@ -654,6 +654,7 @@ void Nes::bus_write(std::uint16_t a, std::uint8_t value) {
     } else if (a == 0x4016) {
         strobe_ = value & 1;
         if (!strobe_) strobed_ = false;
+        if (controllers_.non_default()) controllers_.write_out(value & 7);
     } else if (a <= 0x4017) apu_.write(a, value, cycles_);
     if (vs_.active()) {
         vs_.write(a, value);

@@ -1499,6 +1499,26 @@ void test_input_peripherals() {
     const auto mdx = read_byte_msb(0x4016);
     require(mb0 == 0x00 && mb1 == 0x51 && mdy == 0x83 && mdx == 0x05,
             "SNES Mouse shifts button+sensitivity+signature (0x51) and signed dy/dx deltas");
+
+    Nes fcexp(ConsoleModel::Famicom);
+    require(fcexp.load_rom(cartridge(), error), "Load Famicom expansion test ROM");
+    fcexp.controllers().set_expansion(ExpansionDevice::HoriFourPlayers);
+    fcexp.set_input(2, Button::A);
+    fcexp.set_input(3, Button::B);
+    MapperBusTestAccess::write(fcexp, 0x4016, 1);
+    MapperBusTestAccess::read(fcexp, 0);
+    MapperBusTestAccess::write(fcexp, 0x4016, 0);
+    require((MapperBusTestAccess::read(fcexp, 0x4016) & 0x02) == 0x02, "Hori 4P shifts P3 A on $4016 D1");
+    require((MapperBusTestAccess::read(fcexp, 0x4017) & 0x02) == 0x00, "Hori 4P shifts P4 A=0 on $4017 D1");
+    MapperBusTestAccess::read(fcexp, 0);
+    require((MapperBusTestAccess::read(fcexp, 0x4017) & 0x02) == 0x02, "Hori 4P shifts P4 B=1 on 2nd $4017 D1 read");
+
+    fcexp.controllers().set_expansion(ExpansionDevice::FamilyBasicKeyboard);
+    fcexp.controllers().set_family_basic_key(0, 2, true); // Row 0, Col 2 pressed -> clears bit 2 (D3)
+    MapperBusTestAccess::write(fcexp, 0x4016, 0x05); // Reset row=0 + enable
+    MapperBusTestAccess::write(fcexp, 0x4016, 0x04); // Col 0 (low nibble) + enable
+    require(((MapperBusTestAccess::read(fcexp, 0x4017) >> 1) & 0x0f) == 0x0b,
+            "Family BASIC Keyboard scans 9x8 matrix active-low on $4017 D1-D4");
 }
 
 void test_hardware_quirks() {

@@ -12,12 +12,20 @@ typedef struct Input Input;
 
 struct Input {
   Snes* snes;
-  uint8_t type;
+  uint8_t type; // 0 = unplugged, 1 = joypad, 2 = mouse, 3 = superscope
   // latchline
   bool latchLine;
   // for controller
   uint16_t currentState; // actual state
   uint16_t latchedState;
+  // for mouse / superscope
+  uint32_t latched32;
+  int16_t pointerX;
+  int16_t pointerY;
+  int16_t deltaX;
+  int16_t deltaY;
+  uint8_t extraButtons; // bit0=LMB/Fire, bit1=RMB/Cursor, bit2=Turbo, bit3=Pause
+  uint8_t sensitivity;
 };
 
 Input* input_init(Snes* snes);
