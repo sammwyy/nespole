@@ -112,6 +112,7 @@ enum MenuId {
     // Separated Video / Audio / View menu items
     IdOptRender,
     IdOptInput,
+    IdOptShortcuts,
     IdOptAudio,
     IdOptEmulation,
     IdOptDirectories,
@@ -718,7 +719,8 @@ void MainFrame::create_menus() {
     emu_menu->AppendSeparator();
     emu_menu->AppendCheckItem(IdAutoResumeToggle, "Auto-Save && Resume Session State");
     emu_menu->Append(IdOptEmulation, "&Emulation && Hardware Quirks...");
-    emu_menu->Append(IdOptInput, "&Input && Hotkey Bindings...");
+    emu_menu->Append(IdOptInput, "&Controller Bindings...");
+    emu_menu->Append(IdOptShortcuts, "Keyboard &Shortcuts...");
 
     auto* video_menu = new wxMenu;
     video_menu->AppendCheckItem(IdFullScreen, "&Fullscreen\tF11");
@@ -904,6 +906,7 @@ void MainFrame::create_menus() {
     // Options -> SettingsWindow shortcuts
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { open_settings(SettingsCategory::Render); }, IdOptRender);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { open_settings(SettingsCategory::Input); }, IdOptInput);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) { open_settings(SettingsCategory::Shortcuts); }, IdOptShortcuts);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { open_settings(SettingsCategory::Audio); }, IdOptAudio);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { open_settings(SettingsCategory::Emulation); }, IdOptEmulation);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { open_settings(SettingsCategory::Directories); }, IdOptDirectories);
@@ -2020,15 +2023,44 @@ void MainFrame::handle_key(int key, bool down) {
     keys_down_[key] = down;
     if (!down) return;
 
-    if (key == settings_.hotkey_pause) {
-        if (IsFullScreen() && key == WXK_ESCAPE && paused_) ShowFullScreen(false);
-        else toggle_pause();
-    } else if (key == settings_.hotkey_save_state) {
+    if (key == settings_.hotkey_pause && key > 0) {
+        if (IsFullScreen() && key == WXK_ESCAPE && paused_) {
+            ShowFullScreen(false);
+            update_toolbar_visibility();
+            sync_menu_checks();
+        } else {
+            toggle_pause();
+        }
+    } else if (key == settings_.hotkey_save_state && key > 0) {
         save_state_slot(settings_.state_slot);
-    } else if (key == settings_.hotkey_load_state) {
+    } else if (key == settings_.hotkey_load_state && key > 0) {
         load_state_slot(settings_.state_slot);
-    } else if (key == settings_.hotkey_reset) {
+    } else if (key == settings_.hotkey_reset && key > 0) {
         reset_or_power(false);
+    } else if (key == settings_.hotkey_power && key > 0) {
+        reset_or_power(true);
+    } else if (key == settings_.hotkey_fullscreen && key > 0) {
+        const bool next_fs = !IsFullScreen();
+        ShowFullScreen(next_fs, wxFULLSCREEN_NOBORDER | wxFULLSCREEN_NOCAPTION);
+        update_toolbar_visibility();
+        sync_menu_checks();
+    } else if (key == settings_.hotkey_screenshot && key > 0) {
+        save_screenshot_dialog();
+    } else if (key == settings_.hotkey_mute && key > 0) {
+        settings_.mute = !settings_.mute;
+        on_settings_changed(false);
+    } else if (key == settings_.hotkey_disk_side && key > 0) {
+        cycle_fds_disk_side();
+    } else if (key == settings_.hotkey_debugger && key > 0) {
+        ensure_tool_windows();
+        cpu_debug_win_->refresh_view();
+        cpu_debug_win_->Show();
+        cpu_debug_win_->Raise();
+    } else if (key == settings_.hotkey_memory && key > 0) {
+        ensure_tool_windows();
+        mem_debug_win_->refresh_view();
+        mem_debug_win_->Show();
+        mem_debug_win_->Raise();
     }
 }
 

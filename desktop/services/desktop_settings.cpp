@@ -21,8 +21,13 @@ constexpr int KeyUp = 315;        // WXK_UP
 constexpr int KeyRight = 316;     // WXK_RIGHT
 constexpr int KeyDown = 317;      // WXK_DOWN
 constexpr int KeyF5 = 344;        // WXK_F5
+constexpr int KeyF6 = 345;        // WXK_F6
 constexpr int KeyF7 = 346;        // WXK_F7
 constexpr int KeyF8 = 347;        // WXK_F8
+constexpr int KeyF9 = 348;        // WXK_F9
+constexpr int KeyF10 = 349;       // WXK_F10
+constexpr int KeyF11 = 350;       // WXK_F11
+constexpr int KeyF12 = 351;       // WXK_F12
 
 std::string to_u8(const std::filesystem::path& p) {
     const auto s = p.u8string();
@@ -50,6 +55,13 @@ DesktopSettings DesktopSettings::defaults() {
     s.hotkey_save_state = KeyF5;
     s.hotkey_load_state = KeyF7;
     s.hotkey_reset = KeyF8;
+    s.hotkey_power = 0;
+    s.hotkey_fullscreen = KeyF11;
+    s.hotkey_screenshot = KeyF12;
+    s.hotkey_mute = 0;
+    s.hotkey_disk_side = KeyF6;
+    s.hotkey_debugger = KeyF9;
+    s.hotkey_memory = KeyF10;
     return s;
 }
 
@@ -176,6 +188,13 @@ void DesktopSettings::load(const std::filesystem::path& file) {
     hotkey_save_state = doc.value("hotkey_save_state", hotkey_save_state);
     hotkey_load_state = doc.value("hotkey_load_state", hotkey_load_state);
     hotkey_reset = doc.value("hotkey_reset", hotkey_reset);
+    hotkey_power = doc.value("hotkey_power", hotkey_power);
+    hotkey_fullscreen = doc.value("hotkey_fullscreen", hotkey_fullscreen);
+    hotkey_screenshot = doc.value("hotkey_screenshot", hotkey_screenshot);
+    hotkey_mute = doc.value("hotkey_mute", hotkey_mute);
+    hotkey_disk_side = doc.value("hotkey_disk_side", hotkey_disk_side);
+    hotkey_debugger = doc.value("hotkey_debugger", hotkey_debugger);
+    hotkey_memory = doc.value("hotkey_memory", hotkey_memory);
     enable_joystick = doc.value("enable_joystick", enable_joystick);
 }
 
@@ -251,6 +270,13 @@ bool DesktopSettings::save(const std::filesystem::path& file) const {
         {"hotkey_save_state", hotkey_save_state},
         {"hotkey_load_state", hotkey_load_state},
         {"hotkey_reset", hotkey_reset},
+        {"hotkey_power", hotkey_power},
+        {"hotkey_fullscreen", hotkey_fullscreen},
+        {"hotkey_screenshot", hotkey_screenshot},
+        {"hotkey_mute", hotkey_mute},
+        {"hotkey_disk_side", hotkey_disk_side},
+        {"hotkey_debugger", hotkey_debugger},
+        {"hotkey_memory", hotkey_memory},
         {"enable_joystick", enable_joystick},
     };
     const auto dumped = doc.dump(2) + "\n";

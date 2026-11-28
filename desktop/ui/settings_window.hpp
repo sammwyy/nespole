@@ -7,6 +7,7 @@
 #include <wx/choice.h>
 #include <wx/frame.h>
 #include <wx/listbox.h>
+#include <wx/listctrl.h>
 #include <wx/notebook.h>
 #include <wx/panel.h>
 #include <wx/slider.h>
@@ -26,10 +27,11 @@ enum class SettingsCategory : int {
     Render = 0,
     Audio = 1,
     Input = 2,
-    Emulation = 3,
-    Interface = 4,
-    Library = 5,
-    Directories = 6,
+    Shortcuts = 3,
+    Emulation = 4,
+    Interface = 5,
+    Library = 6,
+    Directories = 7,
 };
 
 SettingsCategory parse_settings_category(std::string_view name);
@@ -49,15 +51,24 @@ private:
     wxPanel* build_render_page(wxWindow* parent);
     wxPanel* build_audio_page(wxWindow* parent);
     wxPanel* build_input_page(wxWindow* parent);
+    wxPanel* build_shortcuts_page(wxWindow* parent);
     wxPanel* build_emulation_page(wxWindow* parent);
     wxPanel* build_interface_page(wxWindow* parent);
     wxPanel* build_library_page(wxWindow* parent);
     wxPanel* build_directories_page(wxWindow* parent);
 
     void refresh_input_buttons();
+    void refresh_shortcuts_list();
     void refresh_directories_list();
     void notify_changed(bool rescan = false);
     int prompt_key_capture(const wxString& action_name, int current_key);
+
+    struct ShortcutEntry {
+        const char* category;
+        const char* action;
+        int* target;
+    };
+    std::vector<ShortcutEntry> shortcut_entries_;
 
     DesktopSettings& settings_;
     ChangeCallback on_change_;
@@ -90,11 +101,8 @@ private:
     wxStaticText* lbl_turbo_hz_{};
     wxCheckBox* cb_joystick_{};
     wxCheckBox* cb_bg_input_{};
-    wxButton* btn_hk_pause_{};
-    wxButton* btn_hk_ff_{};
-    wxButton* btn_hk_save_{};
-    wxButton* btn_hk_load_{};
-    wxButton* btn_hk_reset_{};
+
+    wxListView* lv_shortcuts_{};
 
     wxChoice* ch_console_{};
     wxSlider* sl_speed_{};

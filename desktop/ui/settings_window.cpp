@@ -21,9 +21,6 @@
 namespace nespole::desktop {
 namespace {
 
-constexpr std::array<const char*, 8> nes_btn_names{"A", "B", "Select", "Start", "Up", "Down", "Left", "Right"};
-constexpr std::array<const char*, 12> snes_btn_names{
-    "B", "Y", "Select", "Start", "Up", "Down", "Left", "Right", "A", "X", "L", "R"};
 constexpr std::array<const char*, 5> nes_ch_names{"Pulse 1", "Pulse 2", "Triangle", "Noise", "DMC"};
 constexpr std::array<const char*, 8> snes_ch_names{
     "SPC Voice 1", "SPC Voice 2", "SPC Voice 3", "SPC Voice 4",
@@ -35,19 +32,34 @@ int normalize_captured_key(int key) {
     return key;
 }
 
+wxString short_key_badge(int bound) {
+    if (bound <= 0) return "-";
+    const auto s = key_code_label(bound);
+    if (s == "Up") return "Up";
+    if (s == "Down") return "Dn";
+    if (s == "Left") return "Lt";
+    if (s == "Right") return "Rt";
+    if (s == "Shift") return "Shf";
+    if (s == "Enter") return "Ent";
+    if (s == "Space") return "Spc";
+    if (s == "Escape") return "Esc";
+    if (s == "Backspace") return "Bksp";
+    return wx_utf8(s);
+}
+
 class KeyCaptureDialog final : public wxDialog {
 public:
     KeyCaptureDialog(wxWindow* parent, const wxString& label, int initial)
-        : wxDialog(parent, wxID_ANY, "Bind Input Key", wxDefaultPosition, {340, 150},
+        : wxDialog(parent, wxID_ANY, "Bind Shortcut Key", wxDefaultPosition, {340, 150},
                    wxDEFAULT_DIALOG_STYLE | wxWANTS_CHARS),
           captured_(initial) {
         auto* sizer = new wxBoxSizer(wxVERTICAL);
         auto* prompt = new wxStaticText(this, wxID_ANY,
-            "Press any key for '" + label + "'\n(or click Clear to unbind)");
+            "Press any key for '" + label + "'\n(or click Unbind to clear)");
         sizer->Add(prompt, 1, wxALL | wxEXPAND, 14);
 
         auto* row = new wxBoxSizer(wxHORIZONTAL);
-        auto* clear_btn = new wxButton(this, wxID_CLEAR, "Clear");
+        auto* clear_btn = new wxButton(this, wxID_CLEAR, "Unbind");
         auto* cancel_btn = new wxButton(this, wxID_CANCEL, "Cancel");
         row->AddStretchSpacer(1);
         row->Add(clear_btn, 0, wxRIGHT, 8);
@@ -80,7 +92,9 @@ private:
 class ControllerDiagramCanvas final : public wxPanel {
 public:
     struct Hotspot {
-        std::string label;
+        std::string name;       // Full descriptive name for status bar
+        std::string cap_label;  // Short hardware faceplate caption (outside button)
+        int cap_pos;            // 0 = none, 1 = below, 2 = above
         wxRect hit;
         int* binding{};
         bool round{};
@@ -90,7 +104,7 @@ public:
     ControllerDiagramCanvas(wxWindow* parent, DesktopSettings& settings,
                             std::function<void()> on_changed,
                             std::function<void(const wxString&)> on_status)
-        : wxPanel(parent, wxID_ANY, wxDefaultPosition, {560, 226},
+        : wxPanel(parent, wxID_ANY, wxDefaultPosition, {560, 260},
                   wxFULL_REPAINT_ON_RESIZE | wxWANTS_CHARS | wxBORDER_THEME),
           settings_(settings),
           on_changed_(std::move(on_changed)),
@@ -100,7 +114,7 @@ public:
         Bind(wxEVT_SIZE, [this](wxSizeEvent& ev) { rebuild_hotspots(); Refresh(false); ev.Skip(); });
         Bind(wxEVT_MOTION, &ControllerDiagramCanvas::OnMotion, this);
         Bind(wxEVT_LEAVE_WINDOW, [this](wxMouseEvent&) {
-            if (hover_idx_ != -1) { hover_idx_ = -1; Refresh(false); }
+            if (hover_idx_ != -1) { hover_idx_ = -1; update_prompt(); Refresh(false); }
         });
         Bind(wxEVT_LEFT_DOWN, &ControllerDiagramCanvas::OnLeftDown, this);
         Bind(wxEVT_RIGHT_UP, &ControllerDiagramCanvas::OnRightUp, this);
@@ -161,14 +175,14 @@ private:
         if (!on_status_) return;
         if (listening_idx_ >= 0 && static_cast<std::size_t>(listening_idx_) < spots_.size()) {
             const auto& sp = spots_[static_cast<std::size_t>(listening_idx_)];
-            on_status_(wxString::Format("Press any key for '%s'%s  (Esc to cancel)",
-                wx_utf8(sp.label), wizard_mode_ ? "  [Wizard]" : ""));
+            on_status_(wxString::Format("Press a key to bind '%s'%s  (Esc to cancel)",
+                wx_utf8(sp.name), wizard_mode_ ? "  [Sequential Wizard]" : ""));
         } else if (hover_idx_ >= 0 && static_cast<std::size_t>(hover_idx_) < spots_.size()) {
             const auto& sp = spots_[static_cast<std::size_t>(hover_idx_)];
-            on_status_(wxString::Format("%s  ->  [%s]   (Left-click to rebind, Right-click to unbind)",
-                wx_utf8(sp.label), wx_utf8(key_code_label(*sp.binding))));
+            on_status_(wxString::Format("%s  ->  Key [%s]   (Click to rebind, Right-click to clear)",
+                wx_utf8(sp.name), wx_utf8(key_code_label(*sp.binding))));
         } else {
-            on_status_("Click any button on the controller to bind a key, right-click to clear, or press keys to test live.");
+            on_status_("Click any button on the joypad to bind its key, right-click to clear, or press keys to test live.");
         }
     }
 
@@ -178,60 +192,63 @@ private:
         const bool snes = profile_ >= 2;
         const std::size_t p = static_cast<std::size_t>(profile_ % 2);
 
-        const int cw = snes ? 470 : 456;
-        const int ch = snes ? 196 : 186;
-        const int x0 = std::max(8, (sz.x - cw) / 2);
-        const int y0 = std::max(6, (sz.y - ch) / 2);
-        body_rect_ = {x0, y0, cw, ch};
-
         if (!snes) {
-            // NES order in wizard: Up, Down, Left, Right, Select, Start, B, A, Turbo B, Turbo A
+            const int cw = 456;
+            const int ch = 186;
+            const int x0 = std::max(8, (sz.x - cw) / 2);
+            const int y0 = std::max(34, (sz.y - ch) / 2 + 10);
+            body_rect_ = {x0, y0, cw, ch};
+
             auto& k = settings_.nes_keys[p];
             auto& tk = settings_.nes_turbo_keys[p];
-            // D-Pad cross centered around (x0 + 82, y0 + 102)
-            const int dx = x0 + 46, dy = y0 + 64;
-            spots_.push_back({"D-Pad Up",    {dx + 28, dy + 0,  30, 30}, &k[4], false, false});
-            spots_.push_back({"D-Pad Down",  {dx + 28, dy + 58, 30, 30}, &k[5], false, false});
-            spots_.push_back({"D-Pad Left",  {dx + 0,  dy + 29, 30, 30}, &k[6], false, false});
-            spots_.push_back({"D-Pad Right", {dx + 56, dy + 29, 30, 30}, &k[7], false, false});
+            const int dx = x0 + 46, dy = y0 + 52;
+            spots_.push_back({"D-Pad Up",    "",        0, {dx + 28, dy + 0,  30, 30}, &k[4], false, false});
+            spots_.push_back({"D-Pad Down",  "",        0, {dx + 28, dy + 58, 30, 30}, &k[5], false, false});
+            spots_.push_back({"D-Pad Left",  "",        0, {dx + 0,  dy + 29, 30, 30}, &k[6], false, false});
+            spots_.push_back({"D-Pad Right", "",        0, {dx + 56, dy + 29, 30, 30}, &k[7], false, false});
 
-            // Select & Start pills in center recessed bay
-            spots_.push_back({"Select",      {x0 + 168, y0 + 122, 52, 22}, &k[2], false, false});
-            spots_.push_back({"Start",       {x0 + 232, y0 + 122, 52, 22}, &k[3], false, false});
+            spots_.push_back({"Select",      "SELECT",  2, {x0 + 168, y0 + 124, 52, 20}, &k[2], false, false});
+            spots_.push_back({"Start",       "START",   2, {x0 + 232, y0 + 124, 52, 20}, &k[3], false, false});
 
-            // Classic B & A concave buttons on right + Turbo B & Turbo A pads above them
-            spots_.push_back({"B Button",    {x0 + 314, y0 + 108, 48, 48}, &k[1], true,  false});
-            spots_.push_back({"A Button",    {x0 + 378, y0 + 108, 48, 48}, &k[0], true,  false});
-            spots_.push_back({"Turbo B",     {x0 + 312, y0 + 54,  52, 26}, &tk[1], false, true});
-            spots_.push_back({"Turbo A",     {x0 + 376, y0 + 54,  52, 26}, &tk[0], false, true});
+            spots_.push_back({"B Button",    "B",       1, {x0 + 314, y0 + 96, 46, 46}, &k[1], true,  false});
+            spots_.push_back({"A Button",    "A",       1, {x0 + 378, y0 + 96, 46, 46}, &k[0], true,  false});
+
+            // Clean external Rapid-Fire row ABOVE the NES controller shell (keeping the NES faceplate 100% authentic!)
+            spots_.push_back({"Rapid-Fire B", "TURBO B", 2, {x0 + 310, y0 - 30, 54, 22}, &tk[1], false, true});
+            spots_.push_back({"Rapid-Fire A", "TURBO A", 2, {x0 + 374, y0 - 30, 54, 22}, &tk[0], false, true});
         } else {
-            // SNES: L, R, Up, Down, Left, Right, Select, Start, Y, B, X, A, Turbo Y, Turbo B, Turbo X, Turbo A
+            const int cw = 470;
+            const int ch = 184;
+            const int x0 = std::max(8, (sz.x - cw) / 2);
+            const int y0 = std::max(8, (sz.y - ch - 36) / 2);
+            body_rect_ = {x0, y0, cw, ch};
+
             auto& k = settings_.snes_keys[p];
             auto& tk = settings_.snes_turbo_keys[p];
-            spots_.push_back({"L Shoulder",  {x0 + 38,  y0 + 6,  92, 22}, &k[10], false, false});
-            spots_.push_back({"R Shoulder",  {x0 + cw - 130, y0 + 6, 92, 22}, &k[11], false, false});
+            spots_.push_back({"L Shoulder",  "L",      0, {x0 + 38,  y0 + 4,  92, 22}, &k[10], false, false});
+            spots_.push_back({"R Shoulder",  "R",      0, {x0 + cw - 130, y0 + 4, 92, 22}, &k[11], false, false});
 
-            const int dx = x0 + 46, dy = y0 + 68;
-            spots_.push_back({"D-Pad Up",    {dx + 28, dy + 0,  28, 28}, &k[4], false, false});
-            spots_.push_back({"D-Pad Down",  {dx + 28, dy + 54, 28, 28}, &k[5], false, false});
-            spots_.push_back({"D-Pad Left",  {dx + 0,  dy + 27, 28, 28}, &k[6], false, false});
-            spots_.push_back({"D-Pad Right", {dx + 56, dy + 27, 28, 28}, &k[7], false, false});
+            const int dx = x0 + 46, dy = y0 + 62;
+            spots_.push_back({"D-Pad Up",    "",       0, {dx + 28, dy + 0,  28, 28}, &k[4], false, false});
+            spots_.push_back({"D-Pad Down",  "",       0, {dx + 28, dy + 54, 28, 28}, &k[5], false, false});
+            spots_.push_back({"D-Pad Left",  "",       0, {dx + 0,  dy + 27, 28, 28}, &k[6], false, false});
+            spots_.push_back({"D-Pad Right", "",       0, {dx + 56, dy + 27, 28, 28}, &k[7], false, false});
 
-            spots_.push_back({"Select",      {x0 + 172, y0 + 118, 48, 20}, &k[2], false, false});
-            spots_.push_back({"Start",       {x0 + 230, y0 + 118, 48, 20}, &k[3], false, false});
+            spots_.push_back({"Select",      "SELECT", 1, {x0 + 172, y0 + 108, 48, 20}, &k[2], false, false});
+            spots_.push_back({"Start",       "START",  1, {x0 + 230, y0 + 108, 48, 20}, &k[3], false, false});
 
-            // Diamond X (top), Y (left), A (right), B (bottom)
-            const int cx = x0 + 368, cy = y0 + 106;
-            spots_.push_back({"Y Button",    {cx - 56, cy - 18, 36, 36}, &k[1], true, false});
-            spots_.push_back({"B Button",    {cx - 18, cy + 16, 36, 36}, &k[0], true, false});
-            spots_.push_back({"X Button",    {cx - 18, cy - 52, 36, 36}, &k[9], true, false});
-            spots_.push_back({"A Button",    {cx + 20, cy - 18, 36, 36}, &k[8], true, false});
+            const int cx = x0 + 368, cy = y0 + 102;
+            spots_.push_back({"Y Button",    "Y",      0, {cx - 56, cy - 18, 36, 36}, &k[1], true, false});
+            spots_.push_back({"B Button",    "B",      0, {cx - 18, cy + 16, 36, 36}, &k[0], true, false});
+            spots_.push_back({"X Button",    "X",      0, {cx - 18, cy - 52, 36, 36}, &k[9], true, false});
+            spots_.push_back({"A Button",    "A",      0, {cx + 20, cy - 18, 36, 36}, &k[8], true, false});
 
-            // Compact Turbo row along bottom center
-            spots_.push_back({"Turbo B",     {x0 + 148, y0 + 156, 44, 22}, &tk[0], false, true});
-            spots_.push_back({"Turbo Y",     {x0 + 196, y0 + 156, 44, 22}, &tk[1], false, true});
-            spots_.push_back({"Turbo A",     {x0 + 244, y0 + 156, 44, 22}, &tk[2], false, true});
-            spots_.push_back({"Turbo X",     {x0 + 292, y0 + 156, 44, 22}, &tk[3], false, true});
+            // Clean external Rapid-Fire row BELOW the SNES controller body
+            const int ty = y0 + ch + 16;
+            spots_.push_back({"Rapid-Fire B", "TURBO B", 2, {x0 + 118, ty, 54, 22}, &tk[0], false, true});
+            spots_.push_back({"Rapid-Fire Y", "TURBO Y", 2, {x0 + 180, ty, 54, 22}, &tk[1], false, true});
+            spots_.push_back({"Rapid-Fire A", "TURBO A", 2, {x0 + 242, ty, 54, 22}, &tk[2], false, true});
+            spots_.push_back({"Rapid-Fire X", "TURBO X", 2, {x0 + 304, ty, 54, 22}, &tk[3], false, true});
         }
     }
 
@@ -316,6 +333,7 @@ private:
         wxAutoBufferedPaintDC dc(this);
         const auto sz = GetClientSize();
         const wxColour win_bg = wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOW);
+        const wxColour win_fg = wxSystemSettings::GetColour(wxSYS_COLOUR_WINDOWTEXT);
         dc.SetBrush(wxBrush(win_bg));
         dc.SetPen(*wxTRANSPARENT_PEN);
         dc.DrawRectangle(0, 0, sz.x, sz.y);
@@ -324,37 +342,28 @@ private:
         const wxRect b = body_rect_;
 
         if (!snes) {
-            // Classic NES-004 Rectangular Controller Shell
+            // Authentic NES-004 Rectangular Controller Shell (zero non-hardware text inside!)
             dc.SetBrush(wxBrush(wxColour(210, 212, 216)));
             dc.SetPen(wxPen(wxColour(110, 114, 122), 2));
             dc.DrawRoundedRectangle(b, 8);
 
-            // Inner dark charcoal faceplate
-            const wxRect face(b.x + 12, b.y + 16, b.width - 24, b.height - 28);
+            const wxRect face(b.x + 12, b.y + 14, b.width - 24, b.height - 26);
             dc.SetBrush(wxBrush(wxColour(42, 44, 48)));
             dc.SetPen(wxPen(wxColour(25, 26, 30), 1));
             dc.DrawRoundedRectangle(face, 4);
 
-            // Classic center horizontal silver/gray ribs + Select/Start bay
-            dc.SetBrush(wxBrush(wxColour(150, 152, 158)));
+            // Classic center horizontal silver/gray ribs
+            dc.SetBrush(wxBrush(wxColour(148, 150, 156)));
             dc.SetPen(*wxTRANSPARENT_PEN);
-            for (int ry : {24, 44, 64, 84}) {
+            for (int ry : {18, 38, 58, 78}) {
                 dc.DrawRoundedRectangle(b.x + 158, b.y + ry, 136, 12, 2);
             }
             // Select/Start recessed light-gray well
             dc.SetBrush(wxBrush(wxColour(198, 200, 204)));
-            dc.DrawRoundedRectangle(b.x + 158, b.y + 112, 136, 42, 4);
-
-            // Red retro accent label at top-right of faceplate
-            wxFont logo_f = GetFont();
-            logo_f.SetPointSize(std::max(8, logo_f.GetPointSize() - 1));
-            logo_f.SetWeight(wxFONTWEIGHT_BOLD);
-            dc.SetFont(logo_f);
-            dc.SetTextForeground(wxColour(220, 48, 48));
-            dc.DrawText(profile_ == 0 ? "NES  PORT 1" : "NES  PORT 2", b.x + 314, b.y + 24);
+            dc.DrawRoundedRectangle(b.x + 158, b.y + 102, 136, 52, 4);
 
             // D-Pad light bezel cross + center pivot
-            const int dx = b.x + 46, dy = b.y + 64;
+            const int dx = b.x + 46, dy = b.y + 52;
             dc.SetBrush(wxBrush(wxColour(185, 188, 194)));
             dc.DrawRectangle(dx + 25, dy - 3, 36, 94);
             dc.DrawRectangle(dx - 3, dy + 26, 92, 36);
@@ -363,46 +372,40 @@ private:
 
             // Light-gray square bezels around B and A
             dc.SetBrush(wxBrush(wxColour(208, 210, 214)));
-            dc.DrawRoundedRectangle(b.x + 310, b.y + 104, 56, 56, 5);
-            dc.DrawRoundedRectangle(b.x + 374, b.y + 104, 56, 56, 5);
+            dc.DrawRoundedRectangle(b.x + 310, b.y + 92, 54, 54, 5);
+            dc.DrawRoundedRectangle(b.x + 374, b.y + 92, 54, 54, 5);
         } else {
-            // Classic SNS-005 Rounded SNES Controller Shell
+            // Authentic SNS-005 Rounded SNES Controller Shell (zero clutter text inside!)
             dc.SetBrush(wxBrush(wxColour(175, 178, 186)));
             dc.SetPen(wxPen(wxColour(105, 108, 118), 2));
-            dc.DrawRoundedRectangle(b.x + 34, b.y + 2, 100, 28, 6);
-            dc.DrawRoundedRectangle(b.x + b.width - 134, b.y + 2, 100, 28, 6);
+            dc.DrawRoundedRectangle(b.x + 34, b.y + 0, 100, 28, 6);
+            dc.DrawRoundedRectangle(b.x + b.width - 134, b.y + 0, 100, 28, 6);
 
             dc.SetBrush(wxBrush(wxColour(212, 214, 220)));
-            dc.DrawRoundedRectangle(b.x + 56, b.y + 24, b.width - 112, b.height - 34, 18);
-            dc.DrawCircle(b.x + 92, b.y + 106, 82);
-            dc.DrawCircle(b.x + b.width - 92, b.y + 106, 82);
-            // Re-fill center seam cleanly
+            dc.DrawRoundedRectangle(b.x + 56, b.y + 22, b.width - 112, b.height - 30, 18);
+            dc.DrawCircle(b.x + 92, b.y + 102, 78);
+            dc.DrawCircle(b.x + b.width - 92, b.y + 102, 78);
             dc.SetPen(*wxTRANSPARENT_PEN);
-            dc.DrawRectangle(b.x + 88, b.y + 26, b.width - 176, b.height - 38);
+            dc.DrawRectangle(b.x + 88, b.y + 24, b.width - 176, b.height - 34);
 
             // Right face dark-gray circle
             dc.SetBrush(wxBrush(wxColour(142, 145, 154)));
-            dc.DrawCircle(b.x + 368, b.y + 106, 66);
+            dc.DrawCircle(b.x + 368, b.y + 102, 64);
 
             // D-Pad recessed circle + center
             dc.SetBrush(wxBrush(wxColour(192, 195, 202)));
-            dc.DrawCircle(b.x + 88, b.y + 109, 54);
+            dc.DrawCircle(b.x + 88, b.y + 103, 52);
             dc.SetBrush(wxBrush(wxColour(58, 60, 66)));
-            dc.DrawRectangle(b.x + 74, b.y + 95, 28, 28);
-
-            wxFont logo_f = GetFont();
-            logo_f.SetPointSize(std::max(8, logo_f.GetPointSize() - 1));
-            logo_f.SetWeight(wxFONTWEIGHT_BOLD);
-            dc.SetFont(logo_f);
-            dc.SetTextForeground(wxColour(70, 72, 80));
-            dc.DrawText(profile_ == 2 ? "SUPER NES  PORT 1" : "SUPER NES  PORT 2", b.x + 168, b.y + 42);
+            dc.DrawRectangle(b.x + 74, b.y + 89, 28, 28);
         }
 
-        // Draw every interactive hotspot + its bound key badge
+        wxFont cap_f = GetFont();
+        cap_f.SetPointSize(std::max(7, cap_f.GetPointSize() - 2));
+        cap_f.SetWeight(wxFONTWEIGHT_BOLD);
+
         wxFont key_f = GetFont();
         key_f.SetPointSize(std::max(8, key_f.GetPointSize() - 1));
         key_f.SetWeight(wxFONTWEIGHT_BOLD);
-        dc.SetFont(key_f);
 
         for (std::size_t i = 0; i < spots_.size(); ++i) {
             const auto& sp = spots_[i];
@@ -411,13 +414,27 @@ private:
             const int bound = sp.binding ? *sp.binding : 0;
             const bool is_pressed = bound > 0 && held_keys_.contains(bound);
 
+            // Draw clean hardware caption outside the button (never mixing button name with key name!)
+            if (!sp.cap_label.empty() && sp.cap_pos != 0) {
+                dc.SetFont(cap_f);
+                if (sp.turbo) dc.SetTextForeground(win_fg);
+                else if (!snes && (sp.cap_label == "B" || sp.cap_label == "A")) dc.SetTextForeground(wxColour(220, 52, 52));
+                else dc.SetTextForeground(wxColour(95, 98, 106));
+
+                const wxString cs = wx_utf8(sp.cap_label);
+                const auto cext = dc.GetTextExtent(cs);
+                const int cx = sp.hit.x + (sp.hit.width - cext.x) / 2;
+                const int cy = (sp.cap_pos == 2) ? (sp.hit.y - cext.y - 2) : (sp.hit.GetBottom() + 4);
+                dc.DrawText(cs, cx, cy);
+            }
+
             wxColour fill(62, 65, 72);
             if (sp.round) {
-                if (snes && (sp.label == "X Button" || sp.label == "Y Button")) fill = wxColour(142, 126, 206);
+                if (snes && (sp.name == "X Button" || sp.name == "Y Button")) fill = wxColour(142, 126, 206);
                 else if (snes) fill = wxColour(94, 68, 176);
                 else fill = wxColour(208, 38, 38);
             } else if (sp.turbo) {
-                fill = wxColour(178, 72, 34);
+                fill = wxColour(82, 92, 108);
             }
             if (is_pressed) fill = wxColour(56, 208, 98);
             if (is_listen) fill = wxColour(238, 168, 34);
@@ -431,19 +448,12 @@ private:
             if (sp.round) {
                 dc.DrawCircle(sp.hit.x + sp.hit.width / 2, sp.hit.y + sp.hit.height / 2, sp.hit.width / 2);
             } else {
-                dc.DrawRoundedRectangle(sp.hit, sp.turbo ? 6 : 4);
+                dc.DrawRoundedRectangle(sp.hit, sp.turbo ? 5 : 4);
             }
 
-            wxString ktxt = is_listen ? "..." : wx_utf8(key_code_label(bound));
-            if (ktxt == "Unbound") ktxt = "-";
-            else if (ktxt == "Shift") ktxt = "Shf";
-            else if (ktxt == "Enter") ktxt = "Ent";
-            else if (ktxt == "Space") ktxt = "Spc";
-            else if (ktxt == "Escape") ktxt = "Esc";
-            else if (ktxt == "Backspace") ktxt = "Bksp";
-
-            if (sp.turbo && !is_listen) ktxt = "T:" + ktxt;
-
+            // Inside the button, display ONLY the clean bound key (no "T:" prefix!)
+            dc.SetFont(key_f);
+            const wxString ktxt = is_listen ? "..." : short_key_badge(bound);
             dc.SetTextForeground(*wxWHITE);
             const auto ext = dc.GetTextExtent(ktxt);
             dc.DrawText(ktxt,
@@ -468,6 +478,7 @@ SettingsCategory parse_settings_category(std::string_view name) {
     const auto n = lower_str(std::string(name));
     if (n == "audio" || n == "sound") return SettingsCategory::Audio;
     if (n == "input" || n == "controls" || n == "controllers") return SettingsCategory::Input;
+    if (n == "shortcuts" || n == "hotkeys" || n == "keys") return SettingsCategory::Shortcuts;
     if (n == "emulation" || n == "system" || n == "console") return SettingsCategory::Emulation;
     if (n == "interface" || n == "ui" || n == "theme") return SettingsCategory::Interface;
     if (n == "gallery" || n == "library") return SettingsCategory::Library;
@@ -476,12 +487,27 @@ SettingsCategory parse_settings_category(std::string_view name) {
 }
 
 SettingsWindow::SettingsWindow(wxWindow* parent, DesktopSettings& settings, ChangeCallback on_change)
-    : wxFrame(parent, wxID_ANY, "Preferences", wxDefaultPosition, {720, 560},
+    : wxFrame(parent, wxID_ANY, "Preferences", wxDefaultPosition, {740, 560},
               wxDEFAULT_FRAME_STYLE),
       settings_(settings),
       on_change_(std::move(on_change)),
       gtk_themes_(discover_installed_gtk_themes()) {
-    SetMinSize({620, 480});
+    SetMinSize({640, 480});
+
+    shortcut_entries_ = {
+        {"Emulation",   "Pause / Resume",           &settings_.hotkey_pause},
+        {"Emulation",   "Fast-Forward (Hold)",      &settings_.hotkey_fast_forward},
+        {"Emulation",   "Soft Reset Console",       &settings_.hotkey_reset},
+        {"Emulation",   "Hard Power Cycle",         &settings_.hotkey_power},
+        {"Emulation",   "Switch FDS Disk Side",     &settings_.hotkey_disk_side},
+        {"Save States", "Quick Save to Slot",       &settings_.hotkey_save_state},
+        {"Save States", "Quick Load from Slot",     &settings_.hotkey_load_state},
+        {"Video/Audio", "Toggle Fullscreen",        &settings_.hotkey_fullscreen},
+        {"Video/Audio", "Save PNG Screenshot",      &settings_.hotkey_screenshot},
+        {"Video/Audio", "Toggle Audio Mute",        &settings_.hotkey_mute},
+        {"Debug Tools", "Open CPU Debugger",        &settings_.hotkey_debugger},
+        {"Debug Tools", "Open Memory Inspector",    &settings_.hotkey_memory},
+    };
 
     auto* panel = new wxPanel(this, wxID_ANY);
     auto* root = new wxBoxSizer(wxVERTICAL);
@@ -489,7 +515,8 @@ SettingsWindow::SettingsWindow(wxWindow* parent, DesktopSettings& settings, Chan
     tabs_ = new wxNotebook(panel, wxID_ANY);
     tabs_->AddPage(build_render_page(tabs_), "Video");
     tabs_->AddPage(build_audio_page(tabs_), "Audio");
-    tabs_->AddPage(build_input_page(tabs_), "Input");
+    tabs_->AddPage(build_input_page(tabs_), "Controllers");
+    tabs_->AddPage(build_shortcuts_page(tabs_), "Shortcuts");
     tabs_->AddPage(build_emulation_page(tabs_), "Emulation");
     tabs_->AddPage(build_interface_page(tabs_), "Interface");
     tabs_->AddPage(build_library_page(tabs_), "Library");
@@ -557,8 +584,8 @@ wxPanel* SettingsWindow::build_render_page(wxWindow* parent) {
     auto* page = new wxPanel(parent, wxID_ANY);
     auto* sizer = new wxBoxSizer(wxVERTICAL);
 
-    auto* scaling_box = new wxStaticBoxSizer(wxVERTICAL, page, "Display, Aspect && Overscan");
-    auto* form = new wxFlexGridSizer(2, 8, 14);
+    auto* scaling_box = new wxStaticBoxSizer(wxVERTICAL, page, "Display && Scaling");
+    auto* form = new wxFlexGridSizer(2, 10, 16);
     form->AddGrowableCol(1, 1);
 
     wxArrayString aspects;
@@ -587,15 +614,15 @@ wxPanel* SettingsWindow::build_render_page(wxWindow* parent) {
     form->Add(ch_scale_, 0, wxALIGN_CENTER_VERTICAL);
     form->Add(new wxStaticText(page, wxID_ANY, "Overscan Crop (px):"), 0, wxALIGN_CENTER_VERTICAL);
     form->Add(ov_row, 0, wxALIGN_CENTER_VERTICAL);
-    scaling_box->Add(form, 0, wxEXPAND | wxALL, 8);
+    scaling_box->Add(form, 0, wxEXPAND | wxALL, 10);
 
-    cb_integer_ = new wxCheckBox(page, wxID_ANY, "Integer pixel scaling (exact integer multiples)");
-    cb_smooth_ = new wxCheckBox(page, wxID_ANY, "Bilinear smooth filtering (off = razor-sharp nearest pixels)");
-    scaling_box->Add(cb_integer_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
-    scaling_box->Add(cb_smooth_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    cb_integer_ = new wxCheckBox(page, wxID_ANY, "Integer pixel scaling");
+    cb_smooth_ = new wxCheckBox(page, wxID_ANY, "Bilinear filtering (off = sharp nearest-neighbor pixels)");
+    scaling_box->Add(cb_integer_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    scaling_box->Add(cb_smooth_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
 
-    auto* ovl_box = new wxStaticBoxSizer(wxVERTICAL, page, "In-Game Overlays && PPU Layers");
-    auto* ovl_form = new wxFlexGridSizer(2, 8, 14);
+    auto* ovl_box = new wxStaticBoxSizer(wxVERTICAL, page, "Overlays && Layers");
+    auto* ovl_form = new wxFlexGridSizer(2, 10, 16);
     ovl_form->AddGrowableCol(1, 1);
 
     wxArrayString inp_modes;
@@ -611,21 +638,23 @@ wxPanel* SettingsWindow::build_render_page(wxWindow* parent) {
     corners.Add("Top-Right");
     ch_input_corner_ = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, corners);
 
-    ovl_form->Add(new wxStaticText(page, wxID_ANY, "Controller Input Display:"), 0, wxALIGN_CENTER_VERTICAL);
+    ovl_form->Add(new wxStaticText(page, wxID_ANY, "Controller Input Overlay:"), 0, wxALIGN_CENTER_VERTICAL);
     ovl_form->Add(ch_input_overlay_, 0, wxALIGN_CENTER_VERTICAL);
-    ovl_form->Add(new wxStaticText(page, wxID_ANY, "Input Display Corner:"), 0, wxALIGN_CENTER_VERTICAL);
+    ovl_form->Add(new wxStaticText(page, wxID_ANY, "Overlay Corner:"), 0, wxALIGN_CENTER_VERTICAL);
     ovl_form->Add(ch_input_corner_, 0, wxALIGN_CENTER_VERTICAL);
-    ovl_box->Add(ovl_form, 0, wxEXPAND | wxALL, 8);
+    ovl_box->Add(ovl_form, 0, wxEXPAND | wxALL, 10);
 
-    cb_hud_ = new wxCheckBox(page, wxID_ANY, "Show on-screen FPS / frame-time / CPU / PPU telemetry HUD");
-    cb_bg_layer_ = new wxCheckBox(page, wxID_ANY, "Enable PPU background layer");
-    cb_spr_layer_ = new wxCheckBox(page, wxID_ANY, "Enable PPU sprite layer");
-    ovl_box->Add(cb_hud_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
-    ovl_box->Add(cb_bg_layer_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
-    ovl_box->Add(cb_spr_layer_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    auto* layer_row = new wxBoxSizer(wxHORIZONTAL);
+    cb_bg_layer_ = new wxCheckBox(page, wxID_ANY, "Background Layer");
+    cb_spr_layer_ = new wxCheckBox(page, wxID_ANY, "Sprite Layer");
+    cb_hud_ = new wxCheckBox(page, wxID_ANY, "Telemetry HUD");
+    layer_row->Add(cb_bg_layer_, 0, wxRIGHT, 16);
+    layer_row->Add(cb_spr_layer_, 0, wxRIGHT, 16);
+    layer_row->Add(cb_hud_, 0);
+    ovl_box->Add(layer_row, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
 
-    sizer->Add(scaling_box, 0, wxEXPAND | wxALL, 10);
-    sizer->Add(ovl_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    sizer->Add(scaling_box, 0, wxEXPAND | wxALL, 12);
+    sizer->Add(ovl_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 12);
     page->SetSizer(sizer);
 
     const auto bind_chk = [this](wxCheckBox* cb, bool& field) {
@@ -679,8 +708,8 @@ wxPanel* SettingsWindow::build_audio_page(wxWindow* parent) {
     vol_row->Add(new wxStaticText(page, wxID_ANY, "Master Volume (%):"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
     sl_volume_ = new wxSlider(page, wxID_ANY, 65, 0, 100, wxDefaultPosition, wxDefaultSize, wxSL_HORIZONTAL | wxSL_VALUE_LABEL);
     vol_row->Add(sl_volume_, 1, wxEXPAND);
-    out_box->Add(cb_mute_, 0, wxALL, 8);
-    out_box->Add(vol_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    out_box->Add(cb_mute_, 0, wxALL, 10);
+    out_box->Add(vol_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
 
     auto* nes_box = new wxStaticBoxSizer(wxHORIZONTAL, page, "NES / Famicom APU Channels");
     for (std::size_t i = 0; i < nes_ch_names.size(); ++i) {
@@ -691,11 +720,11 @@ wxPanel* SettingsWindow::build_audio_page(wxWindow* parent) {
             else settings_.nes_channel_mute |= bit;
             notify_changed();
         });
-        nes_box->Add(cb_nes_ch_[i], 0, wxALL, 8);
+        nes_box->Add(cb_nes_ch_[i], 0, wxALL, 10);
     }
 
     auto* snes_box = new wxStaticBoxSizer(wxVERTICAL, page, "SNES S-DSP Voices");
-    auto* snes_grid = new wxGridSizer(4, 6, 8);
+    auto* snes_grid = new wxGridSizer(4, 8, 10);
     for (std::size_t i = 0; i < snes_ch_names.size(); ++i) {
         cb_snes_ch_[i] = new wxCheckBox(page, wxID_ANY, snes_ch_names[i]);
         cb_snes_ch_[i]->Bind(wxEVT_CHECKBOX, [this, i](wxCommandEvent&) {
@@ -706,11 +735,11 @@ wxPanel* SettingsWindow::build_audio_page(wxWindow* parent) {
         });
         snes_grid->Add(cb_snes_ch_[i], 0, wxALL, 4);
     }
-    snes_box->Add(snes_grid, 0, wxEXPAND | wxALL, 4);
+    snes_box->Add(snes_grid, 0, wxEXPAND | wxALL, 6);
 
-    sizer->Add(out_box, 0, wxEXPAND | wxALL, 10);
-    sizer->Add(nes_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
-    sizer->Add(snes_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    sizer->Add(out_box, 0, wxEXPAND | wxALL, 12);
+    sizer->Add(nes_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 12);
+    sizer->Add(snes_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 12);
     page->SetSizer(sizer);
 
     cb_mute_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
@@ -730,7 +759,7 @@ wxPanel* SettingsWindow::build_input_page(wxWindow* parent) {
     auto* sizer = new wxBoxSizer(wxVERTICAL);
 
     auto* top_row = new wxBoxSizer(wxHORIZONTAL);
-    top_row->Add(new wxStaticText(page, wxID_ANY, "Controller:"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
+    top_row->Add(new wxStaticText(page, wxID_ANY, "Port:"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
     wxArrayString profiles;
     profiles.Add("NES / Famicom - Port 1");
     profiles.Add("NES / Famicom - Port 2");
@@ -738,61 +767,35 @@ wxPanel* SettingsWindow::build_input_page(wxWindow* parent) {
     profiles.Add("SNES - Port 2");
     ch_input_profile_ = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, profiles);
     ch_input_profile_->SetSelection(0);
-    top_row->Add(ch_input_profile_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    top_row->Add(ch_input_profile_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
 
     auto* btn_wizard = new wxButton(page, wxID_ANY, "Map All Wizard");
     auto* btn_clear = new wxButton(page, wxID_ANY, "Clear Pad");
-    top_row->Add(btn_wizard, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
-    top_row->Add(btn_clear, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 12);
+    top_row->Add(btn_wizard, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
+    top_row->Add(btn_clear, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 14);
+    top_row->AddStretchSpacer(1);
 
     cb_joystick_ = new wxCheckBox(page, wxID_ANY, "Gamepad (P1)");
     cb_bg_input_ = new wxCheckBox(page, wxID_ANY, "Background input");
-    top_row->Add(cb_joystick_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
+    top_row->Add(cb_joystick_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
     top_row->Add(cb_bg_input_, 0, wxALIGN_CENTER_VERTICAL);
-    sizer->Add(top_row, 0, wxEXPAND | wxALL, 8);
 
-    auto* pad_box = new wxStaticBoxSizer(wxVERTICAL, page, "Interactive Controller & Rapid-Fire Mapper");
     lbl_pad_prompt_ = new wxStaticText(page, wxID_ANY,
-        "Click any button on the controller to bind a key, right-click to clear, or press keys to test live.");
+        "Click any button on the joypad to bind its key, right-click to clear, or press keys to test live.");
     pad_canvas_ = new ControllerDiagramCanvas(page, settings_,
         [this]() { notify_changed(); },
         [this](const wxString& msg) { if (lbl_pad_prompt_) lbl_pad_prompt_->SetLabel(msg); });
 
-    auto* turbo_row = new wxBoxSizer(wxHORIZONTAL);
-    turbo_row->Add(new wxStaticText(page, wxID_ANY, "Auto-Tap / Rapid-Fire Rate:"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
-    sl_turbo_fire_ = new wxSlider(page, wxID_ANY, 2, 1, 10, wxDefaultPosition, {160, -1});
-    lbl_turbo_hz_ = new wxStaticText(page, wxID_ANY, "15.0 Hz (2 frames ON / 2 OFF)");
-    turbo_row->Add(sl_turbo_fire_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
-    turbo_row->Add(lbl_turbo_hz_, 1, wxALIGN_CENTER_VERTICAL);
+    auto* turbo_box = new wxStaticBoxSizer(wxHORIZONTAL, page, "Auto-Tap / Rapid-Fire Speed");
+    sl_turbo_fire_ = new wxSlider(page, wxID_ANY, 2, 1, 10, wxDefaultPosition, {190, -1});
+    lbl_turbo_hz_ = new wxStaticText(page, wxID_ANY, "15.0 Hz  (2 frames ON / 2 OFF)");
+    turbo_box->Add(sl_turbo_fire_, 0, wxALIGN_CENTER_VERTICAL | wxALL, 8);
+    turbo_box->Add(lbl_turbo_hz_, 1, wxALIGN_CENTER_VERTICAL | wxALL, 8);
 
-    pad_box->Add(pad_canvas_, 1, wxEXPAND | wxALL, 6);
-    pad_box->Add(lbl_pad_prompt_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
-    pad_box->Add(turbo_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
-    sizer->Add(pad_box, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
-
-    auto* hk_box = new wxStaticBoxSizer(wxVERTICAL, page, "Global Shortcuts");
-    auto* hk_grid = new wxFlexGridSizer(5, 4, 10);
-    for (int i = 0; i < 5; ++i) hk_grid->AddGrowableCol(i, 1);
-    auto make_hk = [&](const wxString& label, wxButton*& btn, int& target) {
-        auto* col = new wxBoxSizer(wxVERTICAL);
-        col->Add(new wxStaticText(page, wxID_ANY, label), 0, wxBOTTOM, 3);
-        btn = new wxButton(page, wxID_ANY, "", wxDefaultPosition, {96, -1});
-        btn->Bind(wxEVT_BUTTON, [this, label, &target](wxCommandEvent&) {
-            target = prompt_key_capture(label, target);
-            refresh_input_buttons();
-            notify_changed();
-        });
-        col->Add(btn, 0, wxEXPAND);
-        hk_grid->Add(col, 1, wxEXPAND);
-    };
-    make_hk("Pause", btn_hk_pause_, settings_.hotkey_pause);
-    make_hk("Fast-Forward", btn_hk_ff_, settings_.hotkey_fast_forward);
-    make_hk("Quick Save", btn_hk_save_, settings_.hotkey_save_state);
-    make_hk("Quick Load", btn_hk_load_, settings_.hotkey_load_state);
-    make_hk("Soft Reset", btn_hk_reset_, settings_.hotkey_reset);
-    hk_box->Add(hk_grid, 0, wxEXPAND | wxALL, 6);
-
-    sizer->Add(hk_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    sizer->Add(top_row, 0, wxEXPAND | wxALL, 12);
+    sizer->Add(pad_canvas_, 1, wxEXPAND | wxLEFT | wxRIGHT, 12);
+    sizer->Add(lbl_pad_prompt_, 0, wxEXPAND | wxALL, 10);
+    sizer->Add(turbo_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 12);
     page->SetSizer(sizer);
 
     ch_input_profile_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) { refresh_input_buttons(); });
@@ -815,6 +818,86 @@ wxPanel* SettingsWindow::build_input_page(wxWindow* parent) {
     return page;
 }
 
+wxPanel* SettingsWindow::build_shortcuts_page(wxWindow* parent) {
+    auto* page = new wxPanel(parent, wxID_ANY);
+    auto* sizer = new wxBoxSizer(wxVERTICAL);
+
+    auto* hint = new wxStaticText(page, wxID_ANY,
+        "Double-click any shortcut row (or select and click Rebind) to assign a key.");
+    lv_shortcuts_ = new wxListView(page, wxID_ANY, wxDefaultPosition, wxDefaultSize,
+                                   wxLC_REPORT | wxLC_SINGLE_SEL | wxLC_HRULES);
+    lv_shortcuts_->AppendColumn("Category", wxLIST_FORMAT_LEFT, 130);
+    lv_shortcuts_->AppendColumn("Action", wxLIST_FORMAT_LEFT, 270);
+    lv_shortcuts_->AppendColumn("Bound Key", wxLIST_FORMAT_LEFT, 160);
+
+    auto* btn_row = new wxBoxSizer(wxHORIZONTAL);
+    auto* btn_rebind = new wxButton(page, wxID_ANY, "Rebind Selected...");
+    auto* btn_unbind = new wxButton(page, wxID_ANY, "Unbind Selected");
+    auto* btn_defaults = new wxButton(page, wxID_ANY, "Reset Default Shortcuts");
+    btn_row->Add(btn_rebind, 0, wxRIGHT, 8);
+    btn_row->Add(btn_unbind, 0, wxRIGHT, 12);
+    btn_row->AddStretchSpacer(1);
+    btn_row->Add(btn_defaults, 0);
+
+    sizer->Add(hint, 0, wxALL, 12);
+    sizer->Add(lv_shortcuts_, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    sizer->Add(btn_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 12);
+    page->SetSizer(sizer);
+
+    const auto rebind_selected = [this]() {
+        const long sel = lv_shortcuts_->GetFirstSelected();
+        if (sel < 0 || static_cast<std::size_t>(sel) >= shortcut_entries_.size()) return;
+        auto& entry = shortcut_entries_[static_cast<std::size_t>(sel)];
+        *entry.target = prompt_key_capture(entry.action, *entry.target);
+        refresh_shortcuts_list();
+        lv_shortcuts_->Select(sel);
+        notify_changed();
+    };
+
+    lv_shortcuts_->Bind(wxEVT_LIST_ITEM_ACTIVATED, [rebind_selected](wxListEvent&) { rebind_selected(); });
+    btn_rebind->Bind(wxEVT_BUTTON, [rebind_selected](wxCommandEvent&) { rebind_selected(); });
+    btn_unbind->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        const long sel = lv_shortcuts_->GetFirstSelected();
+        if (sel < 0 || static_cast<std::size_t>(sel) >= shortcut_entries_.size()) return;
+        *shortcut_entries_[static_cast<std::size_t>(sel)].target = 0;
+        refresh_shortcuts_list();
+        lv_shortcuts_->Select(sel);
+        notify_changed();
+    });
+    btn_defaults->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        const auto def = DesktopSettings::defaults();
+        settings_.hotkey_pause = def.hotkey_pause;
+        settings_.hotkey_fast_forward = def.hotkey_fast_forward;
+        settings_.hotkey_save_state = def.hotkey_save_state;
+        settings_.hotkey_load_state = def.hotkey_load_state;
+        settings_.hotkey_reset = def.hotkey_reset;
+        settings_.hotkey_power = def.hotkey_power;
+        settings_.hotkey_fullscreen = def.hotkey_fullscreen;
+        settings_.hotkey_screenshot = def.hotkey_screenshot;
+        settings_.hotkey_mute = def.hotkey_mute;
+        settings_.hotkey_disk_side = def.hotkey_disk_side;
+        settings_.hotkey_debugger = def.hotkey_debugger;
+        settings_.hotkey_memory = def.hotkey_memory;
+        refresh_shortcuts_list();
+        notify_changed();
+    });
+
+    return page;
+}
+
+void SettingsWindow::refresh_shortcuts_list() {
+    if (!lv_shortcuts_) return;
+    lv_shortcuts_->Freeze();
+    lv_shortcuts_->DeleteAllItems();
+    for (std::size_t i = 0; i < shortcut_entries_.size(); ++i) {
+        const auto& e = shortcut_entries_[i];
+        const long r = lv_shortcuts_->InsertItem(static_cast<long>(i), e.category);
+        lv_shortcuts_->SetItem(r, 1, e.action);
+        lv_shortcuts_->SetItem(r, 2, wx_utf8(key_code_label(*e.target)));
+    }
+    lv_shortcuts_->Thaw();
+}
+
 void SettingsWindow::refresh_input_buttons() {
     if (pad_canvas_ && ch_input_profile_) {
         pad_canvas_->set_profile(ch_input_profile_->GetSelection());
@@ -827,11 +910,6 @@ void SettingsWindow::refresh_input_buttons() {
                 30.0 / f, f, f == 1 ? "" : "s", f));
         }
     }
-    if (btn_hk_pause_) btn_hk_pause_->SetLabel(wx_utf8(key_code_label(settings_.hotkey_pause)));
-    if (btn_hk_ff_) btn_hk_ff_->SetLabel(wx_utf8(key_code_label(settings_.hotkey_fast_forward)));
-    if (btn_hk_save_) btn_hk_save_->SetLabel(wx_utf8(key_code_label(settings_.hotkey_save_state)));
-    if (btn_hk_load_) btn_hk_load_->SetLabel(wx_utf8(key_code_label(settings_.hotkey_load_state)));
-    if (btn_hk_reset_) btn_hk_reset_->SetLabel(wx_utf8(key_code_label(settings_.hotkey_reset)));
 }
 
 wxPanel* SettingsWindow::build_emulation_page(wxWindow* parent) {
@@ -839,7 +917,7 @@ wxPanel* SettingsWindow::build_emulation_page(wxWindow* parent) {
     auto* sizer = new wxBoxSizer(wxVERTICAL);
 
     auto* hw_box = new wxStaticBoxSizer(wxVERTICAL, page, "Console, Speed && Session");
-    auto* form = new wxFlexGridSizer(2, 8, 14);
+    auto* form = new wxFlexGridSizer(2, 10, 16);
     form->AddGrowableCol(1, 1);
 
     wxArrayString models;
@@ -866,10 +944,10 @@ wxPanel* SettingsWindow::build_emulation_page(wxWindow* parent) {
     cb_pause_blur_ = new wxCheckBox(page, wxID_ANY, "Pause emulation when main window loses focus");
     cb_auto_resume_ = new wxCheckBox(page, wxID_ANY, "Auto-save && resume session state when closing/reopening a ROM");
     cb_confirm_close_ = new wxCheckBox(page, wxID_ANY, "Ask for confirmation before closing a running game");
-    hw_box->Add(form, 0, wxEXPAND | wxALL, 8);
+    hw_box->Add(form, 0, wxEXPAND | wxALL, 10);
     hw_box->Add(cb_pause_blur_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
     hw_box->Add(cb_auto_resume_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
-    hw_box->Add(cb_confirm_close_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    hw_box->Add(cb_confirm_close_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
 
     auto* quirk_box = new wxStaticBoxSizer(wxVERTICAL, page, "Hardware Revision Quirks");
     cb_dmc_dup_ = new wxCheckBox(page, wxID_ANY, "2A03H DMC 1-byte sample duplication glitch");
@@ -884,13 +962,13 @@ wxPanel* SettingsWindow::build_emulation_page(wxWindow* parent) {
     ch_ram_init_ = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, ram_opts);
     ram_row->Add(ch_ram_init_, 0, wxALIGN_CENTER_VERTICAL);
 
-    quirk_box->Add(cb_dmc_dup_, 0, wxALL, 6);
+    quirk_box->Add(cb_dmc_dup_, 0, wxALL, 8);
     quirk_box->Add(cb_oam_decay_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
-    quirk_box->Add(cb_ppu_2000_glitch_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
-    quirk_box->Add(ram_row, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    quirk_box->Add(cb_ppu_2000_glitch_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    quirk_box->Add(ram_row, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
 
-    sizer->Add(hw_box, 0, wxEXPAND | wxALL, 10);
-    sizer->Add(quirk_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    sizer->Add(hw_box, 0, wxEXPAND | wxALL, 12);
+    sizer->Add(quirk_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 12);
     page->SetSizer(sizer);
 
     ch_console_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
@@ -946,8 +1024,8 @@ wxPanel* SettingsWindow::build_interface_page(wxWindow* parent) {
     auto* page = new wxPanel(parent, wxID_ANY);
     auto* sizer = new wxBoxSizer(wxVERTICAL);
 
-    auto* theme_box = new wxStaticBoxSizer(wxVERTICAL, page, "Theme && Native Appearance");
-    auto* t_form = new wxFlexGridSizer(2, 8, 14);
+    auto* theme_box = new wxStaticBoxSizer(wxVERTICAL, page, "Theme && Appearance");
+    auto* t_form = new wxFlexGridSizer(2, 10, 16);
     t_form->AddGrowableCol(1, 1);
 
     wxArrayString themes;
@@ -969,10 +1047,10 @@ wxPanel* SettingsWindow::build_interface_page(wxWindow* parent) {
     t_form->Add(ch_theme_mode_, 0, wxALIGN_CENTER_VERTICAL);
     t_form->Add(new wxStaticText(page, wxID_ANY, "Specific GTK3 Theme:"), 0, wxALIGN_CENTER_VERTICAL);
     t_form->Add(ch_gtk_theme_, 0, wxALIGN_CENTER_VERTICAL);
-    theme_box->Add(t_form, 0, wxEXPAND | wxALL, 8);
+    theme_box->Add(t_form, 0, wxEXPAND | wxALL, 10);
 
     auto* chrome_box = new wxStaticBoxSizer(wxVERTICAL, page, "Toolbar && Window Chrome");
-    auto* c_form = new wxFlexGridSizer(2, 8, 14);
+    auto* c_form = new wxFlexGridSizer(2, 10, 16);
     c_form->AddGrowableCol(1, 1);
 
     wxArrayString tb_styles;
@@ -980,30 +1058,32 @@ wxPanel* SettingsWindow::build_interface_page(wxWindow* parent) {
     tb_styles.Add("Compact Icons Only");
     tb_styles.Add("Text Labels Only");
     ch_toolbar_style_ = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, tb_styles);
-    c_form->Add(new wxStaticText(page, wxID_ANY, "Toolbar Button Style:"), 0, wxALIGN_CENTER_VERTICAL);
+    c_form->Add(new wxStaticText(page, wxID_ANY, "Toolbar Style:"), 0, wxALIGN_CENTER_VERTICAL);
     c_form->Add(ch_toolbar_style_, 0, wxALIGN_CENTER_VERTICAL);
-    chrome_box->Add(c_form, 0, wxEXPAND | wxALL, 8);
+    chrome_box->Add(c_form, 0, wxEXPAND | wxALL, 10);
 
-    cb_show_toolbar_ = new wxCheckBox(page, wxID_ANY, "Show main window toolbar (Ctrl+T)");
-    cb_hide_tb_ingame_ = new wxCheckBox(page, wxID_ANY, "Automatically hide toolbar while in-game");
-    cb_statusbar_ = new wxCheckBox(page, wxID_ANY, "Show window status bar");
-    cb_remember_size_ = new wxCheckBox(page, wxID_ANY, "Remember main window size across sessions");
-    chrome_box->Add(cb_show_toolbar_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
-    chrome_box->Add(cb_hide_tb_ingame_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
-    chrome_box->Add(cb_statusbar_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
-    chrome_box->Add(cb_remember_size_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    auto* chrome_grid = new wxGridSizer(2, 6, 12);
+    cb_show_toolbar_ = new wxCheckBox(page, wxID_ANY, "Show main toolbar (Ctrl+T)");
+    cb_hide_tb_ingame_ = new wxCheckBox(page, wxID_ANY, "Auto-hide toolbar while in-game");
+    cb_statusbar_ = new wxCheckBox(page, wxID_ANY, "Show status bar");
+    cb_remember_size_ = new wxCheckBox(page, wxID_ANY, "Remember window size");
+    chrome_grid->Add(cb_show_toolbar_, 0);
+    chrome_grid->Add(cb_hide_tb_ingame_, 0);
+    chrome_grid->Add(cb_statusbar_, 0);
+    chrome_grid->Add(cb_remember_size_, 0);
+    chrome_box->Add(chrome_grid, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
 
     auto* badge_box = new wxStaticBoxSizer(wxVERTICAL, page, "Cover Grid Mini-Badges");
-    cb_badge_console_ = new wxCheckBox(page, wxID_ANY, "Show console badge (NES / FC / FDS / NSF / SNES)");
-    cb_badge_region_ = new wxCheckBox(page, wxID_ANY, "Show region badge when present in ROM (NTSC / PAL / Dendy)");
-    cb_badge_mapper_ = new wxCheckBox(page, wxID_ANY, "Show hardware / mapper badge (M0 / M4 / LoROM)");
-    badge_box->Add(cb_badge_console_, 0, wxALL, 6);
+    cb_badge_console_ = new wxCheckBox(page, wxID_ANY, "Console badge (NES / FC / FDS / NSF / SNES)");
+    cb_badge_region_ = new wxCheckBox(page, wxID_ANY, "Region badge when present in ROM (NTSC / PAL / Dendy)");
+    cb_badge_mapper_ = new wxCheckBox(page, wxID_ANY, "Hardware / mapper badge (M0 / M4 / LoROM)");
+    badge_box->Add(cb_badge_console_, 0, wxALL, 8);
     badge_box->Add(cb_badge_region_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
     badge_box->Add(cb_badge_mapper_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
 
-    sizer->Add(theme_box, 0, wxEXPAND | wxALL, 10);
-    sizer->Add(chrome_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
-    sizer->Add(badge_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    sizer->Add(theme_box, 0, wxEXPAND | wxALL, 12);
+    sizer->Add(chrome_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 12);
+    sizer->Add(badge_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 12);
     page->SetSizer(sizer);
 
     ch_theme_mode_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
@@ -1064,12 +1144,12 @@ wxPanel* SettingsWindow::build_library_page(wxWindow* parent) {
     auto* sizer = new wxBoxSizer(wxVERTICAL);
 
     auto* gal_box = new wxStaticBoxSizer(wxVERTICAL, page, "ROM Launcher && Metadata");
-    auto* form = new wxFlexGridSizer(2, 8, 14);
+    auto* form = new wxFlexGridSizer(2, 10, 16);
     form->AddGrowableCol(1, 1);
 
     wxArrayString modes;
     modes.Add("Table View (Sortable Columns)");
-    modes.Add("Cover Grid View");
+    modes.Add("Cover Grid View (Frameless)");
     ch_gallery_mode_ = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, modes);
 
     wxArrayString zooms;
@@ -1080,18 +1160,18 @@ wxPanel* SettingsWindow::build_library_page(wxWindow* parent) {
 
     form->Add(new wxStaticText(page, wxID_ANY, "Default Library View:"), 0, wxALIGN_CENTER_VERTICAL);
     form->Add(ch_gallery_mode_, 0, wxALIGN_CENTER_VERTICAL);
-    form->Add(new wxStaticText(page, wxID_ANY, "Cover Grid Card Size:"), 0, wxALIGN_CENTER_VERTICAL);
+    form->Add(new wxStaticText(page, wxID_ANY, "Cover Grid Size:"), 0, wxALIGN_CENTER_VERTICAL);
     form->Add(ch_card_zoom_, 0, wxALIGN_CENTER_VERTICAL);
-    gal_box->Add(form, 0, wxEXPAND | wxALL, 8);
+    gal_box->Add(form, 0, wxEXPAND | wxALL, 10);
 
     cb_rom_sidebar_ = new wxCheckBox(page, wxID_ANY, "Show right-hand Cartridge Inspector sidebar in library");
     cb_online_covers_ = new wxCheckBox(page, wxID_ANY, "Download boxart covers automatically (Libretro Thumbnails)");
     cb_updates_ = new wxCheckBox(page, wxID_ANY, "Check GitHub Releases for new versions in background");
-    gal_box->Add(cb_rom_sidebar_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
-    gal_box->Add(cb_online_covers_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
-    gal_box->Add(cb_updates_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    gal_box->Add(cb_rom_sidebar_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    gal_box->Add(cb_online_covers_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    gal_box->Add(cb_updates_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
 
-    sizer->Add(gal_box, 0, wxEXPAND | wxALL, 10);
+    sizer->Add(gal_box, 0, wxEXPAND | wxALL, 12);
     page->SetSizer(sizer);
 
     ch_gallery_mode_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
@@ -1133,8 +1213,8 @@ wxPanel* SettingsWindow::build_directories_page(wxWindow* parent) {
     btn_row->Add(rem_btn, 0, wxRIGHT, 12);
     btn_row->AddStretchSpacer(1);
     btn_row->Add(open_cfg_btn, 0);
-    lib_box->Add(lb_folders_, 1, wxEXPAND | wxALL, 8);
-    lib_box->Add(btn_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    lib_box->Add(lb_folders_, 1, wxEXPAND | wxALL, 10);
+    lib_box->Add(btn_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
 
     auto* bios_box = new wxStaticBoxSizer(wxVERTICAL, page, "Famicom Disk System BIOS (disksys.rom, 8 KiB)");
     auto* bios_row = new wxBoxSizer(wxHORIZONTAL);
@@ -1144,10 +1224,10 @@ wxPanel* SettingsWindow::build_directories_page(wxWindow* parent) {
     bios_row->Add(txt_bios_, 1, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
     bios_row->Add(browse_bios, 0, wxRIGHT, 6);
     bios_row->Add(clear_bios, 0);
-    bios_box->Add(bios_row, 0, wxEXPAND | wxALL, 8);
+    bios_box->Add(bios_row, 0, wxEXPAND | wxALL, 10);
 
-    sizer->Add(lib_box, 1, wxEXPAND | wxALL, 10);
-    sizer->Add(bios_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    sizer->Add(lib_box, 1, wxEXPAND | wxALL, 12);
+    sizer->Add(bios_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 12);
     page->SetSizer(sizer);
 
     add_btn->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
@@ -1229,6 +1309,7 @@ void SettingsWindow::refresh_from_settings() {
     cb_joystick_->SetValue(settings_.enable_joystick);
     cb_bg_input_->SetValue(settings_.background_input);
     refresh_input_buttons();
+    refresh_shortcuts_list();
 
     ch_console_->SetSelection(std::clamp(settings_.nes_console_model, 0, 4));
     sl_speed_->SetValue(settings_.speed_percent);

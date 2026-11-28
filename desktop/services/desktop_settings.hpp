@@ -86,6 +86,13 @@ struct DesktopSettings {
     int hotkey_save_state{};
     int hotkey_load_state{};
     int hotkey_reset{};
+    int hotkey_power{};
+    int hotkey_fullscreen{};
+    int hotkey_screenshot{};
+    int hotkey_mute{};
+    int hotkey_disk_side{};
+    int hotkey_debugger{};
+    int hotkey_memory{};
     bool enable_joystick{true};
 
     static DesktopSettings defaults();
