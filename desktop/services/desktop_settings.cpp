@@ -11,23 +11,24 @@ namespace nespole::desktop {
 namespace {
 using Json = nlohmann::json;
 
-// Portable default wxKeyCode constants (matching wx/defs.h values so headless/CLI tests don't need wx headers here)
+// Matches wx/defs.h keycodes so CLI tests do not pull in wx headers.
 constexpr int KeyTab = 9;
 constexpr int KeyReturn = 13;
 constexpr int KeyEscape = 27;
-constexpr int KeyShift = 306;     // WXK_SHIFT
-constexpr int KeyLeft = 314;      // WXK_LEFT
-constexpr int KeyUp = 315;        // WXK_UP
-constexpr int KeyRight = 316;     // WXK_RIGHT
-constexpr int KeyDown = 317;      // WXK_DOWN
-constexpr int KeyF5 = 344;        // WXK_F5
-constexpr int KeyF6 = 345;        // WXK_F6
-constexpr int KeyF7 = 346;        // WXK_F7
-constexpr int KeyF8 = 347;        // WXK_F8
-constexpr int KeyF9 = 348;        // WXK_F9
-constexpr int KeyF10 = 349;       // WXK_F10
-constexpr int KeyF11 = 350;       // WXK_F11
-constexpr int KeyF12 = 351;       // WXK_F12
+constexpr int KeyShift = 306;
+constexpr int KeyScroll = 307;
+constexpr int KeyLeft = 314;
+constexpr int KeyUp = 315;
+constexpr int KeyRight = 316;
+constexpr int KeyDown = 317;
+constexpr int KeyF5 = 344;
+constexpr int KeyF6 = 345;
+constexpr int KeyF7 = 346;
+constexpr int KeyF8 = 347;
+constexpr int KeyF9 = 348;
+constexpr int KeyF10 = 349;
+constexpr int KeyF11 = 350;
+constexpr int KeyF12 = 351;
 
 std::string to_u8(const std::filesystem::path& p) {
     const auto s = p.u8string();
@@ -43,12 +44,19 @@ DesktopSettings DesktopSettings::defaults() {
     DesktopSettings s;
     s.nes_keys[0] = {'X', 'Z', KeyShift, KeyReturn, KeyUp, KeyDown, KeyLeft, KeyRight};
     s.nes_keys[1] = {'K', 'J', 'U', 'I', 'W', 'S', 'A', 'D'};
+    s.nes_keys[2] = {0, 0, 0, 0, 0, 0, 0, 0};
+    s.nes_keys[3] = {0, 0, 0, 0, 0, 0, 0, 0};
     s.nes_turbo_keys[0] = {'S', 'A'};
     s.nes_turbo_keys[1] = {'O', 'L'};
+    s.nes_turbo_keys[2] = {0, 0};
+    s.nes_turbo_keys[3] = {0, 0};
     s.snes_keys[0] = {'Z', 'A', KeyShift, KeyReturn, KeyUp, KeyDown, KeyLeft, KeyRight, 'X', 'S', 'Q', 'W'};
     s.snes_keys[1] = {'J', 'H', 'U', 'I', 'W', 'S', 'A', 'D', 'K', 'L', 'Y', 'O'};
     s.snes_turbo_keys[0] = {'C', 'D', 'V', 'F'};
     s.snes_turbo_keys[1] = {0, 0, 0, 0};
+    s.powerpad_keys = {'1', '2', '3', '4', 'Q', 'W', 'E', 'R', 'A', 'S', 'D', 'F'};
+    s.pointer_keys = {' ', 'C', 'T', 'P', KeyScroll};
+    s.famicom_mic_key = 'M';
     s.turbo_fire_frames = 2;
     s.hotkey_pause = KeyEscape;
     s.hotkey_fast_forward = KeyTab;
@@ -149,22 +157,45 @@ void DesktopSettings::load(const std::filesystem::path& file) {
     window_width = std::clamp(doc.value("window_width", window_width), 640, 4096);
     window_height = std::clamp(doc.value("window_height", window_height), 480, 4096);
 
-    if (doc.contains("nes_keys") && doc["nes_keys"].is_array() && doc["nes_keys"].size() == 2) {
-        for (std::size_t p = 0; p < 2; ++p) {
+    if (doc.contains("nes_port_device") && doc["nes_port_device"].is_array() && doc["nes_port_device"].size() == 2) {
+        for (std::size_t p = 0; p < 2; ++p)
+            if (doc["nes_port_device"][p].is_number_integer())
+                nes_port_device[p] = std::clamp(doc["nes_port_device"][p].get<int>(), 0, 8);
+    }
+    famicom_expansion = std::clamp(doc.value("famicom_expansion", famicom_expansion), 0, 7);
+    if (doc.contains("snes_port_device") && doc["snes_port_device"].is_array() && doc["snes_port_device"].size() == 2) {
+        for (std::size_t p = 0; p < 2; ++p)
+            if (doc["snes_port_device"][p].is_number_integer())
+                snes_port_device[p] = std::clamp(doc["snes_port_device"][p].get<int>(), 0, 3);
+    }
+
+    if (doc.contains("nes_keys") && doc["nes_keys"].is_array()) {
+        const std::size_t n = std::min<std::size_t>(4, doc["nes_keys"].size());
+        for (std::size_t p = 0; p < n; ++p) {
             const auto& arr = doc["nes_keys"][p];
             if (arr.is_array() && arr.size() == 8) {
                 for (std::size_t i = 0; i < 8; ++i) if (arr[i].is_number_integer()) nes_keys[p][i] = arr[i].get<int>();
             }
         }
     }
-    if (doc.contains("nes_turbo_keys") && doc["nes_turbo_keys"].is_array() && doc["nes_turbo_keys"].size() == 2) {
-        for (std::size_t p = 0; p < 2; ++p) {
+    if (doc.contains("nes_turbo_keys") && doc["nes_turbo_keys"].is_array()) {
+        const std::size_t n = std::min<std::size_t>(4, doc["nes_turbo_keys"].size());
+        for (std::size_t p = 0; p < n; ++p) {
             const auto& arr = doc["nes_turbo_keys"][p];
             if (arr.is_array() && arr.size() == 2) {
                 for (std::size_t i = 0; i < 2; ++i) if (arr[i].is_number_integer()) nes_turbo_keys[p][i] = arr[i].get<int>();
             }
         }
     }
+    if (doc.contains("powerpad_keys") && doc["powerpad_keys"].is_array() && doc["powerpad_keys"].size() == 12) {
+        for (std::size_t i = 0; i < 12; ++i)
+            if (doc["powerpad_keys"][i].is_number_integer()) powerpad_keys[i] = doc["powerpad_keys"][i].get<int>();
+    }
+    if (doc.contains("pointer_keys") && doc["pointer_keys"].is_array() && doc["pointer_keys"].size() == 5) {
+        for (std::size_t i = 0; i < 5; ++i)
+            if (doc["pointer_keys"][i].is_number_integer()) pointer_keys[i] = doc["pointer_keys"][i].get<int>();
+    }
+    famicom_mic_key = doc.value("famicom_mic_key", famicom_mic_key);
     if (doc.contains("snes_keys") && doc["snes_keys"].is_array() && doc["snes_keys"].size() == 2) {
         for (std::size_t p = 0; p < 2; ++p) {
             const auto& arr = doc["snes_keys"][p];
@@ -260,10 +291,16 @@ bool DesktopSettings::save(const std::filesystem::path& file) const {
         {"remember_window_size", remember_window_size},
         {"window_width", window_width},
         {"window_height", window_height},
+        {"nes_port_device", nes_port_device},
+        {"famicom_expansion", famicom_expansion},
+        {"snes_port_device", snes_port_device},
         {"nes_keys", nes_keys},
         {"nes_turbo_keys", nes_turbo_keys},
         {"snes_keys", snes_keys},
         {"snes_turbo_keys", snes_turbo_keys},
+        {"powerpad_keys", powerpad_keys},
+        {"pointer_keys", pointer_keys},
+        {"famicom_mic_key", famicom_mic_key},
         {"turbo_fire_frames", turbo_fire_frames},
         {"hotkey_pause", hotkey_pause},
         {"hotkey_fast_forward", hotkey_fast_forward},

@@ -15,41 +15,37 @@ enum class GalleryViewMode : int {
 };
 
 struct DesktopSettings {
-    // Directories & Library
     std::vector<std::filesystem::path> folders;
     std::vector<std::filesystem::path> recent;
     std::filesystem::path fds_bios;
 
-    // Render / Video
     bool aspect_ratio{true};
-    int aspect_mode{0}; // 0 = 8:7 NTSC, 1 = 4:3 CRT, 2 = 1:1 Square, 3 = Stretch
+    int aspect_mode{0};
     bool integer_scale{true};
     bool crop_overscan{false};
-    int overscan_v{0}; // 0..16 top/bottom scanlines
-    int overscan_h{0}; // 0..16 left/right columns
+    int overscan_v{0};
+    int overscan_h{0};
     bool smooth_filter{false};
-    int window_scale{0}; // 0 = auto fit, 1..6 = fixed cap
+    int window_scale{0};
     bool show_background{true};
     bool show_sprites{true};
     bool show_hud{false};
-    int input_overlay_mode{0};   // 0 = Off, 1 = Port 1, 2 = Ports 1 & 2
-    int input_overlay_corner{0}; // 0 = Bottom-Left, 1 = Bottom-Right, 2 = Top-Left, 3 = Top-Right
+    int input_overlay_mode{0};
+    int input_overlay_corner{0};
     bool show_statusbar{true};
     bool show_toolbar{true};
     bool hide_toolbar_in_game{false};
-    int toolbar_style{0};        // 0 = Icons + Text, 1 = Icons Only, 2 = Text Only
-    int theme_mode{0};           // 0 = System Default, 1 = Light, 2 = Dark, 3 = Custom GTK Theme
+    int toolbar_style{0};
+    int theme_mode{0};
     std::string custom_gtk_theme;
 
-    // Audio
     bool mute{false};
     double volume{0.65};
     std::uint8_t nes_channel_mute{0};
     std::uint8_t snes_channel_mute{0};
 
-    // Emulation
     bool famicom_mode{false};
-    int nes_console_model{0}; // 0=Auto, 1=NES NTSC, 2=Famicom, 3=NES PAL, 4=Dendy
+    int nes_console_model{0};
     int speed_percent{100};
     int turbo_percent{400};
     int state_slot{1};
@@ -60,9 +56,8 @@ struct DesktopSettings {
     bool dmc_duplication{false};
     bool oam_decay{false};
     bool ppu_2000_glitch{false};
-    int ram_init_pattern{0}; // 0=Zeros, 1=Ones, 2=Stripe
+    int ram_init_pattern{0};
 
-    // UI / Gallery
     GalleryViewMode gallery_mode{GalleryViewMode::ListView};
     bool show_rom_sidebar{true};
     bool grid_badge_console{true};
@@ -70,17 +65,23 @@ struct DesktopSettings {
     bool grid_badge_mapper{false};
     bool online_covers{true};
     bool check_updates{true};
-    int card_zoom{1}; // 0 = compact, 1 = standard, 2 = large
+    int card_zoom{1};
     bool remember_window_size{true};
     int window_width{1060};
     int window_height{700};
 
-    // Input (wxKeyCode values; defaults initialized by make_default_settings())
-    std::array<std::array<int, 8>, 2> nes_keys{};
-    std::array<std::array<int, 2>, 2> nes_turbo_keys{};  // [port][0=Turbo A, 1=Turbo B]
+    std::array<int, 2> nes_port_device{0, 0};
+    int famicom_expansion{0};
+    std::array<int, 2> snes_port_device{1, 1};
+
+    std::array<std::array<int, 8>, 4> nes_keys{};
+    std::array<std::array<int, 2>, 4> nes_turbo_keys{};
     std::array<std::array<int, 12>, 2> snes_keys{};
-    std::array<std::array<int, 4>, 2> snes_turbo_keys{}; // [port][0=Turbo B, 1=Turbo Y, 2=Turbo A, 3=Turbo X]
-    int turbo_fire_frames{2};                            // half-period in frames: 1=30Hz, 2=15Hz, 3=10Hz, ...
+    std::array<std::array<int, 4>, 2> snes_turbo_keys{};
+    std::array<int, 12> powerpad_keys{};
+    std::array<int, 5> pointer_keys{};
+    int famicom_mic_key{'M'};
+    int turbo_fire_frames{2};
     int hotkey_pause{};
     int hotkey_fast_forward{};
     int hotkey_save_state{};

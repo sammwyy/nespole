@@ -10,6 +10,7 @@
 #include <wx/checklst.h>
 #include <wx/frame.h>
 #include <wx/gauge.h>
+#include <wx/statbmp.h>
 #include <wx/stattext.h>
 #include <wx/textctrl.h>
 
@@ -131,6 +132,35 @@ private:
     wxTextCtrl* txt_end_{};
     wxCheckBox* cb_pseudo_c_{};
     wxTextCtrl* txt_code_view_{};
+    wxStaticText* lbl_status_{};
+};
+
+class CartridgePeripheralsWindow final : public wxFrame {
+public:
+    struct Bridge {
+        std::function<System*()> system;
+        std::function<bool()> keyboard_passthrough;
+        std::function<void(bool)> set_keyboard_passthrough;
+    };
+
+    explicit CartridgePeripheralsWindow(wxWindow* parent, Bridge bridge);
+    void refresh_view();
+
+private:
+    Bridge bridge_;
+    wxStaticText* lbl_detected_{};
+    wxCheckBox* cb_kbd_pass_{};
+    wxTextCtrl* txt_barcode_{};
+    wxButton* btn_scan_barcode_{};
+    wxButton* btn_insert_sub_{};
+    wxButton* btn_eject_sub_{};
+    wxCheckBox* cb_karaoke_mic_{};
+    wxCheckBox* cb_karaoke_a_{};
+    wxCheckBox* cb_karaoke_b_{};
+    wxCheckBox* cb_ir_sensor_{};
+    wxCheckBox* cb_tape_in_{};
+    wxStaticText* lbl_tape_leds_{};
+    wxStaticBitmap* bmp_cart_lcd_{};
     wxStaticText* lbl_status_{};
 };
 

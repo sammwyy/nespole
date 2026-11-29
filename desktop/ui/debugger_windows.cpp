@@ -21,7 +21,6 @@
 
 namespace nespole::desktop {
 
-
 class ImagePreviewCanvas final : public wxPanel {
 public:
     using HoverCallback = std::function<void(int img_x, int img_y, std::uint8_t r, std::uint8_t g, std::uint8_t b)>;
@@ -130,7 +129,6 @@ private:
     bool dirty_{true};
 };
 
-
 class OscilloscopeCanvas final : public wxPanel {
 public:
     explicit OscilloscopeCanvas(wxWindow* parent)
@@ -171,7 +169,6 @@ private:
 
         if (samples_.size() < 2 || sz.x < 4) return;
 
-        // Rising zero-crossing trigger in the first half for stable periodic display
         std::size_t trig = 0;
         for (std::size_t i = 1; i + 256 < samples_.size(); ++i) {
             if (samples_[i - 1] <= 0.f && samples_[i] > 0.f) {
@@ -235,7 +232,6 @@ std::string note_name_for_hz(double hz) {
 
 }
 
-
 CpuDebuggerWindow::CpuDebuggerWindow(wxWindow* parent, EmulatorHostBridge host)
     : wxFrame(parent, wxID_ANY, "CPU Debugger", wxDefaultPosition, {720, 640}, wxDEFAULT_FRAME_STYLE),
       host_(std::move(host)) {
@@ -243,7 +239,6 @@ CpuDebuggerWindow::CpuDebuggerWindow(wxWindow* parent, EmulatorHostBridge host)
     auto* panel = new wxPanel(this, wxID_ANY);
     auto* root = new wxBoxSizer(wxVERTICAL);
 
-    // Top transport toolbar
     auto* ctrl_row = new wxBoxSizer(wxHORIZONTAL);
     btn_run_pause_ = new wxButton(panel, wxID_ANY, "Pause");
     auto* btn_step_i = new wxButton(panel, wxID_ANY, "Step Into");
@@ -260,7 +255,6 @@ CpuDebuggerWindow::CpuDebuggerWindow(wxWindow* parent, EmulatorHostBridge host)
     ctrl_row->AddStretchSpacer(1);
     ctrl_row->Add(btn_trace_, 0);
 
-    // CPU Registers + Status Flags box
     auto* reg_box = new wxStaticBoxSizer(wxVERTICAL, panel, "Registers && Timing");
     lbl_regs_ = new wxStaticText(panel, wxID_ANY, "No cartridge loaded");
     lbl_regs_->SetFont(mono_ui_font(0));
@@ -280,7 +274,6 @@ CpuDebuggerWindow::CpuDebuggerWindow(wxWindow* parent, EmulatorHostBridge host)
     reg_box->Add(lbl_timing_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
     reg_box->Add(flags_row, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
 
-    // Splitter: Left = Disassembly ListView, Right = Stack + Breakpoints
     auto* split = new wxSplitterWindow(panel, wxID_ANY, wxDefaultPosition, wxDefaultSize,
                                        wxSP_LIVE_UPDATE | wxSP_3DSASH);
     split->SetMinimumPaneSize(180);
@@ -386,7 +379,6 @@ void CpuDebuggerWindow::step_over() {
     if (!sys) return;
     const auto d = sys->debug_state();
     const auto op = sys->disassemble(d.pc);
-    // JSR ($20) or JSL ($22 on SNES): set temporary return breakpoint at PC + op.size and resume
     const auto opcode = sys->debug_read(MemorySpace::Cpu, d.pc);
     if (opcode == 0x20 || (sys->is_snes() && opcode == 0x22)) {
         temp_step_over_bp_ = (d.pc & 0xff0000u) | ((d.pc + op.size) & 0xffffu);
@@ -548,7 +540,6 @@ void CpuDebuggerWindow::refresh_view() {
     }
     lv_disasm_->Thaw();
 
-    // Hardware stack view (top 16 pushed bytes above SP)
     lb_stack_->Freeze();
     lb_stack_->Clear();
     const std::uint32_t sp_base = sys->is_snes() ? d.sp : (0x0100u | (d.sp & 0xffu));
@@ -564,7 +555,6 @@ void CpuDebuggerWindow::refresh_view() {
         lb_breakpoints_->Append(wxString::Format(sys->is_snes() ? "$%06X" : "$%04X", bp));
     }
 }
-
 
 MemoryViewerWindow::MemoryViewerWindow(wxWindow* parent, EmulatorHostBridge host)
     : wxFrame(parent, wxID_ANY, "Memory Inspector", wxDefaultPosition, {760, 560}, wxDEFAULT_FRAME_STYLE),
@@ -849,7 +839,6 @@ void MemoryViewerWindow::refresh_view() {
     lv_watches_->Thaw();
 }
 
-
 PpuViewerWindow::PpuViewerWindow(wxWindow* parent, EmulatorHostBridge host)
     : wxFrame(parent, wxID_ANY, "PPU Visual Inspector", wxDefaultPosition, {740, 620}, wxDEFAULT_FRAME_STYLE),
       host_(std::move(host)) {
@@ -1020,7 +1009,6 @@ void PpuViewerWindow::update_selected_sprite_preview() {
     const bool flip_h = (attr & 0x40) != 0;
     const bool flip_v = (attr & 0x80) != 0;
 
-    // Render 8x8 tile magnified 12x (96x96)
     wxBitmap bmp(96, 96, 24);
     wxMemoryDC dc(bmp);
     for (int r = 0; r < 8; ++r) {
@@ -1113,7 +1101,6 @@ void PpuViewerWindow::refresh_view() {
         txt_palette_hex_->ChangeValue(hex.str());
     }
 }
-
 
 ApuViewerWindow::ApuViewerWindow(wxWindow* parent, EmulatorHostBridge host, std::function<void()> on_mute_changed)
     : wxFrame(parent, wxID_ANY, "APU & Audio Oscilloscope", wxDefaultPosition, {560, 540}, wxDEFAULT_FRAME_STYLE),

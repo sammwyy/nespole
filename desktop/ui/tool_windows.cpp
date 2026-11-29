@@ -2,7 +2,12 @@
 #include "cli/png.hpp"
 #include "common/rom_size.hpp"
 #include "files/battery_file.hpp"
+#include "nes/bandai_peripherals.hpp"
+#include "nes/datach.hpp"
+#include "nes/educational_peripherals.hpp"
 #include "nes/nes.hpp"
+#include "nes/sunsoft.hpp"
+#include "nes/waixing_peripherals.hpp"
 #include "snes/snes.hpp"
 #include "tools/extractor.hpp"
 #include "ui/wx_helpers.hpp"
@@ -49,7 +54,6 @@ bool parse_hex_range(const wxString& s, std::uint32_t& out) {
 }
 
 }
-
 
 CheatsWindow::CheatsWindow(wxWindow* parent, Context ctx)
     : wxFrame(parent, wxID_ANY, "Cheats & Per-ROM Registry", wxDefaultPosition, {600, 560},
@@ -224,7 +228,6 @@ void CheatsWindow::save_and_apply() {
     if (ctx_.on_cheats_updated) ctx_.on_cheats_updated();
 }
 
-
 ModsWindow::ModsWindow(wxWindow* parent, std::filesystem::path config_home,
                        std::function<void(const std::filesystem::path&)> on_reload_rom)
     : wxFrame(parent, wxID_ANY, "ROM Patches & Mods Manager (IPS / BPS / UPS)", wxDefaultPosition, {560, 440},
@@ -348,7 +351,6 @@ void ModsWindow::persist_order_and_enabled() {
     ModLibrary(config_home_, rom_id_).set_order(enabled_names, err);
 }
 
-
 TasPlayerWindow::TasPlayerWindow(wxWindow* parent, Bridge bridge)
     : wxFrame(parent, wxID_ANY, "TAS Movie Player (.fm2 / .bk2)", wxDefaultPosition, {480, 260},
               wxDEFAULT_FRAME_STYLE),
@@ -454,7 +456,6 @@ void TasPlayerWindow::refresh_view() {
                                            pos, pb->movie().frame_count(),
                                            fmt_nes(b0).c_str(), fmt_nes(b1).c_str()));
 }
-
 
 DecompilerExtractorWindow::DecompilerExtractorWindow(wxWindow* parent, SourceProvider provider)
     : wxFrame(parent, wxID_ANY, "Decompiler & ROM Asset Extractor", wxDefaultPosition, {880, 640},
@@ -693,6 +694,205 @@ void DecompilerExtractorWindow::refresh_listing() {
     parse_hex_range(txt_start_->GetValue(), s_addr);
     parse_hex_range(txt_end_->GetValue(), e_addr);
     txt_code_view_->ChangeValue(wx_utf8(generate_disassembly_listing(*sys, s_addr, e_addr, cb_pseudo_c_->GetValue())));
+}
+
+CartridgePeripheralsWindow::CartridgePeripheralsWindow(wxWindow* parent, Bridge bridge)
+    : wxFrame(parent, wxID_ANY, "Cartridge & Expansion Peripherals Hub", wxDefaultPosition, {600, 560},
+              wxDEFAULT_FRAME_STYLE),
+      bridge_(std::move(bridge)) {
+    SetMinSize({520, 460});
+    auto* root = new wxBoxSizer(wxVERTICAL);
+
+    auto* det_box = new wxStaticBoxSizer(wxVERTICAL, this, "Detected Cartridge && Expansion Hardware");
+    lbl_detected_ = new wxStaticText(this, wxID_ANY, "No special cartridge peripheral active.");
+    cb_kbd_pass_ = new wxCheckBox(this, wxID_ANY,
+        "Keyboard Passthrough Mode (routes host keys to Family BASIC / PEC-586 / Keyboard Transformer)");
+    det_box->Add(lbl_detected_, 0, wxALL, 8);
+    det_box->Add(cb_kbd_pass_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
+
+    auto* bc_box = new wxStaticBoxSizer(wxHORIZONTAL, this, "Datach Joint ROM Barcode Scanner && Option Sub-Cartridges");
+    txt_barcode_ = new wxTextCtrl(this, wxID_ANY, "4902425617992", wxDefaultPosition, {150, -1});
+    txt_barcode_->SetFont(mono_tool_font());
+    btn_scan_barcode_ = new wxButton(this, wxID_ANY, "Scan Barcode");
+    btn_insert_sub_ = new wxButton(this, wxID_ANY, "Insert Sub-Cartridge...");
+    btn_eject_sub_ = new wxButton(this, wxID_ANY, "Eject Sub-Cart");
+    bc_box->Add(txt_barcode_, 0, wxALIGN_CENTER_VERTICAL | wxALL, 6);
+    bc_box->Add(btn_scan_barcode_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
+    bc_box->Add(btn_insert_sub_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
+    bc_box->Add(btn_eject_sub_, 0, wxALIGN_CENTER_VERTICAL);
+
+    auto* sens_box = new wxStaticBoxSizer(wxVERTICAL, this, "Sensors, Microphones, Tape && Cartridge LEDs");
+    auto* sens_row = new wxBoxSizer(wxHORIZONTAL);
+    cb_karaoke_mic_ = new wxCheckBox(this, wxID_ANY, "Karaoke Mic");
+    cb_karaoke_a_ = new wxCheckBox(this, wxID_ANY, "Karaoke Btn A");
+    cb_karaoke_b_ = new wxCheckBox(this, wxID_ANY, "Karaoke Btn B");
+    cb_ir_sensor_ = new wxCheckBox(this, wxID_ANY, "Waixing IR");
+    cb_tape_in_ = new wxCheckBox(this, wxID_ANY, "Cassette Tape In");
+    sens_row->Add(cb_karaoke_mic_, 0, wxRIGHT, 10);
+    sens_row->Add(cb_karaoke_a_, 0, wxRIGHT, 10);
+    sens_row->Add(cb_karaoke_b_, 0, wxRIGHT, 10);
+    sens_row->Add(cb_ir_sensor_, 0, wxRIGHT, 10);
+    sens_row->Add(cb_tape_in_, 0);
+    lbl_tape_leds_ = new wxStaticText(this, wxID_ANY, "Cartridge LEDs: [ . . . . ]   Tape Out: 0");
+    lbl_tape_leds_->SetFont(mono_tool_font());
+    sens_box->Add(sens_row, 0, wxALL, 6);
+    sens_box->Add(lbl_tape_leds_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 6);
+
+    auto* lcd_box = new wxStaticBoxSizer(wxVERTICAL, this, "On-Cartridge RGB565 Label Display (8-BIT XMAS)");
+    wxBitmap blank_lcd(180, 200, 24);
+    bmp_cart_lcd_ = new wxStaticBitmap(this, wxID_ANY, blank_lcd);
+    lcd_box->Add(bmp_cart_lcd_, 0, wxALIGN_CENTER_HORIZONTAL | wxALL, 6);
+
+    lbl_status_ = new wxStaticText(this, wxID_ANY, "Ready");
+
+    root->Add(det_box, 0, wxEXPAND | wxALL, 8);
+    root->Add(bc_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    root->Add(sens_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    root->Add(lcd_box, 1, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 6);
+    root->Add(lbl_status_, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    SetSizer(root);
+
+    cb_kbd_pass_->Bind(wxEVT_CHECKBOX, [this](wxCommandEvent&) {
+        if (bridge_.set_keyboard_passthrough) bridge_.set_keyboard_passthrough(cb_kbd_pass_->GetValue());
+    });
+
+    btn_scan_barcode_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        auto* nes_sys = dynamic_cast<nes::Nes*>(bridge_.system ? bridge_.system() : nullptr);
+        auto* bc = nes_sys ? dynamic_cast<nes::BarcodeReader*>(nes_sys->peripheral(nes::PeripheralKind::BarcodeReader)) : nullptr;
+        if (!bc) { lbl_status_->SetLabel("Current cartridge has no Datach barcode reader."); return; }
+        const auto s = txt_barcode_->GetValue().ToStdString();
+        if (bc->scan(s)) lbl_status_->SetLabel("Scanned barcode: " + txt_barcode_->GetValue());
+        else lbl_status_->SetLabel("Invalid EAN-8 / EAN-13 barcode digits.");
+    });
+
+    btn_insert_sub_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        auto* nes_sys = dynamic_cast<nes::Nes*>(bridge_.system ? bridge_.system() : nullptr);
+        if (!nes_sys) return;
+        wxFileDialog dlg(this, "Insert Expansion Sub-Cartridge", wxEmptyString, wxEmptyString,
+                         "ROM / Binary (*.nes;*.bin)|*.nes;*.bin|All files (*.*)|*.*",
+                         wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+        if (dlg.ShowModal() != wxID_OK) return;
+        auto bytes = read_file_bytes(path_from_wx(dlg.GetPath()), max_rom_file_size);
+        if (bytes.empty()) return;
+        if (bytes.size() > 16 && bytes[0] == 'N' && bytes[1] == 'E' && bytes[2] == 'S')
+            bytes.erase(bytes.begin(), bytes.begin() + 16);
+        if (auto* s4 = dynamic_cast<nes::Sunsoft4SubCartridge*>(nes_sys->peripheral(nes::PeripheralKind::SubCartridge))) {
+            if (s4->insert(bytes)) lbl_status_->SetLabel("Inserted Sunsoft-4 sub-cartridge.");
+            else lbl_status_->SetLabel("Invalid Sunsoft-4 option ROM size.");
+        } else if (auto* ks = dynamic_cast<nes::KaraokeStudioSubCartridge*>(nes_sys->peripheral(nes::PeripheralKind::SubCartridge))) {
+            if (ks->insert(bytes)) lbl_status_->SetLabel("Inserted Karaoke Studio expansion ROM.");
+            else lbl_status_->SetLabel("Invalid Karaoke Studio expansion image size.");
+        } else {
+            lbl_status_->SetLabel("Current cartridge has no sub-cartridge slot.");
+        }
+        refresh_view();
+    });
+
+    btn_eject_sub_->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
+        auto* nes_sys = dynamic_cast<nes::Nes*>(bridge_.system ? bridge_.system() : nullptr);
+        if (!nes_sys) return;
+        if (auto* s4 = dynamic_cast<nes::Sunsoft4SubCartridge*>(nes_sys->peripheral(nes::PeripheralKind::SubCartridge))) {
+            s4->eject();
+            lbl_status_->SetLabel("Ejected Sunsoft-4 sub-cartridge.");
+        } else if (auto* ks = dynamic_cast<nes::KaraokeStudioSubCartridge*>(nes_sys->peripheral(nes::PeripheralKind::SubCartridge))) {
+            ks->eject();
+            lbl_status_->SetLabel("Ejected Karaoke Studio sub-cartridge.");
+        }
+        refresh_view();
+    });
+
+    const auto sync_sensors = [this](wxCommandEvent&) {
+        auto* nes_sys = dynamic_cast<nes::Nes*>(bridge_.system ? bridge_.system() : nullptr);
+        if (!nes_sys) return;
+        if (auto* km = dynamic_cast<nes::KaraokeStudioMicrophone*>(nes_sys->peripheral(nes::PeripheralKind::Sensor))) {
+            km->set_input(cb_karaoke_mic_->GetValue(), cb_karaoke_a_->GetValue(), cb_karaoke_b_->GetValue());
+        }
+        if (auto* ir = dynamic_cast<nes::WaixingInfraredSensor*>(nes_sys->peripheral(nes::PeripheralKind::Sensor))) {
+            ir->set_input(cb_ir_sensor_->GetValue());
+        }
+        if (auto* tp = dynamic_cast<nes::CartridgeTape*>(nes_sys->peripheral(nes::PeripheralKind::Tape))) {
+            tp->set_input(cb_tape_in_->GetValue());
+        }
+    };
+    cb_karaoke_mic_->Bind(wxEVT_CHECKBOX, sync_sensors);
+    cb_karaoke_a_->Bind(wxEVT_CHECKBOX, sync_sensors);
+    cb_karaoke_b_->Bind(wxEVT_CHECKBOX, sync_sensors);
+    cb_ir_sensor_->Bind(wxEVT_CHECKBOX, sync_sensors);
+    cb_tape_in_->Bind(wxEVT_CHECKBOX, sync_sensors);
+
+    hide_instead_of_destroy(this);
+}
+
+void CartridgePeripheralsWindow::refresh_view() {
+    if (bridge_.keyboard_passthrough) cb_kbd_pass_->SetValue(bridge_.keyboard_passthrough());
+
+    auto* sys = bridge_.system ? bridge_.system() : nullptr;
+    auto* nes_sys = dynamic_cast<nes::Nes*>(sys);
+    if (!nes_sys) {
+        lbl_detected_->SetLabel(sys ? "SNES active (select SNES Joypad / Mouse / Super Scope in Controllers)."
+                                    : "No cartridge loaded.");
+        btn_scan_barcode_->Enable(false);
+        btn_insert_sub_->Enable(false);
+        btn_eject_sub_->Enable(false);
+        return;
+    }
+
+    std::vector<std::string> found;
+    for (auto kind : {nes::PeripheralKind::BarcodeReader, nes::PeripheralKind::Keyboard,
+                      nes::PeripheralKind::Sensor, nes::PeripheralKind::SubCartridge,
+                      nes::PeripheralKind::Display, nes::PeripheralKind::Tape}) {
+        if (const auto* p = nes_sys->peripheral(kind)) found.emplace_back(p->name());
+    }
+    if (found.empty()) {
+        lbl_detected_->SetLabel("Standard NES/Famicom board (no special on-cartridge peripheral).");
+    } else {
+        wxString list = "Active on-cartridge hardware: ";
+        for (std::size_t i = 0; i < found.size(); ++i) {
+            if (i > 0) list += ", ";
+            list += wx_utf8(found[i]);
+        }
+        lbl_detected_->SetLabel(list);
+    }
+
+    btn_scan_barcode_->Enable(nes_sys->peripheral(nes::PeripheralKind::BarcodeReader) != nullptr);
+    const bool has_sub = nes_sys->peripheral(nes::PeripheralKind::SubCartridge) != nullptr;
+    btn_insert_sub_->Enable(has_sub);
+    btn_eject_sub_->Enable(has_sub);
+
+    const auto* sensor = nes_sys->peripheral(nes::PeripheralKind::Sensor);
+    const bool is_karaoke = dynamic_cast<const nes::KaraokeStudioMicrophone*>(sensor) != nullptr;
+    const bool is_ir = dynamic_cast<const nes::WaixingInfraredSensor*>(sensor) != nullptr;
+    const auto* tape = dynamic_cast<const nes::CartridgeTape*>(nes_sys->peripheral(nes::PeripheralKind::Tape));
+    cb_karaoke_mic_->Enable(is_karaoke);
+    cb_karaoke_a_->Enable(is_karaoke);
+    cb_karaoke_b_->Enable(is_karaoke);
+    cb_ir_sensor_->Enable(is_ir);
+    cb_tape_in_->Enable(tape != nullptr);
+
+    const auto leds = nes_sys->cartridge_leds();
+    lbl_tape_leds_->SetLabel(wxString::Format("Cartridge LEDs: [ %c %c %c %c ]   Tape Out: %d",
+        (leds & 1) ? '*' : '.', (leds & 2) ? '*' : '.',
+        (leds & 4) ? '*' : '.', (leds & 8) ? '*' : '.',
+        tape ? int(tape->output()) : 0));
+
+    if (const auto* lcd = dynamic_cast<const nes::CartridgeDisplay*>(nes_sys->peripheral(nes::PeripheralKind::Display))) {
+        const int lw = static_cast<int>(lcd->width());
+        const int lh = static_cast<int>(lcd->height());
+        const auto px = lcd->rgb565();
+        if (lw > 0 && lh > 0 && px.size() >= static_cast<std::size_t>(lw * lh)) {
+            std::vector<std::uint8_t> rgba(static_cast<std::size_t>(lw * lh * 4), 255);
+            for (std::size_t i = 0; i < static_cast<std::size_t>(lw * lh); ++i) {
+                const auto v = px[i];
+                rgba[i * 4 + 0] = static_cast<std::uint8_t>(((v >> 11) & 31u) * 255u / 31u);
+                rgba[i * 4 + 1] = static_cast<std::uint8_t>(((v >> 5) & 63u) * 255u / 63u);
+                rgba[i * 4 + 2] = static_cast<std::uint8_t>((v & 31u) * 255u / 31u);
+            }
+            const auto bmp = bitmap_from_rgba(lw, lh, rgba);
+            if (bmp.IsOk()) {
+                bmp_cart_lcd_->SetBitmap(wxBitmap(bmp.ConvertToImage().Scale(150, 200, wxIMAGE_QUALITY_NEAREST)));
+            }
+        }
+    }
 }
 
 }

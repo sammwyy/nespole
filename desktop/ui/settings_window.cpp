@@ -88,13 +88,12 @@ private:
 
 }
 
-
 class ControllerDiagramCanvas final : public wxPanel {
 public:
     struct Hotspot {
-        std::string name;       // Full descriptive name for status bar
-        std::string cap_label;  // Short hardware faceplate caption (outside button)
-        int cap_pos;            // 0 = none, 1 = below, 2 = above
+        std::string name;
+        std::string cap_label;
+        int cap_pos;
         wxRect hit;
         int* binding{};
         bool round{};
@@ -134,7 +133,7 @@ public:
     }
 
     void set_profile(int profile) {
-        profile_ = std::clamp(profile, 0, 3);
+        profile_ = std::clamp(profile, 0, 7);
         listening_idx_ = -1;
         wizard_mode_ = false;
         hover_idx_ = -1;
@@ -154,14 +153,19 @@ public:
     }
 
     void clear_profile_bindings() {
-        const bool snes = profile_ >= 2;
-        const std::size_t p = static_cast<std::size_t>(profile_ % 2);
-        if (snes) {
-            settings_.snes_keys[p].fill(0);
-            settings_.snes_turbo_keys[p].fill(0);
-        } else {
+        if (profile_ < 4) {
+            const auto p = static_cast<std::size_t>(profile_);
             settings_.nes_keys[p].fill(0);
             settings_.nes_turbo_keys[p].fill(0);
+            if (p == 1) settings_.famicom_mic_key = 0;
+        } else if (profile_ < 6) {
+            const auto p = static_cast<std::size_t>(profile_ - 4);
+            settings_.snes_keys[p].fill(0);
+            settings_.snes_turbo_keys[p].fill(0);
+        } else if (profile_ == 6) {
+            settings_.powerpad_keys.fill(0);
+        } else {
+            settings_.pointer_keys.fill(0);
         }
         listening_idx_ = -1;
         wizard_mode_ = false;
@@ -189,38 +193,40 @@ private:
     void rebuild_hotspots() {
         spots_.clear();
         const auto sz = GetClientSize();
-        const bool snes = profile_ >= 2;
-        const std::size_t p = static_cast<std::size_t>(profile_ % 2);
 
-        if (!snes) {
+        if (profile_ < 4) {
+            const auto p = static_cast<std::size_t>(profile_);
             const int cw = 456;
-            const int ch = 186;
+            const int ch = 180;
             const int x0 = std::max(8, (sz.x - cw) / 2);
             const int y0 = std::max(34, (sz.y - ch) / 2 + 10);
             body_rect_ = {x0, y0, cw, ch};
 
             auto& k = settings_.nes_keys[p];
             auto& tk = settings_.nes_turbo_keys[p];
-            const int dx = x0 + 46, dy = y0 + 52;
+            const int dx = x0 + 46, dy = y0 + 50;
             spots_.push_back({"D-Pad Up",    "",        0, {dx + 28, dy + 0,  30, 30}, &k[4], false, false});
             spots_.push_back({"D-Pad Down",  "",        0, {dx + 28, dy + 58, 30, 30}, &k[5], false, false});
             spots_.push_back({"D-Pad Left",  "",        0, {dx + 0,  dy + 29, 30, 30}, &k[6], false, false});
             spots_.push_back({"D-Pad Right", "",        0, {dx + 56, dy + 29, 30, 30}, &k[7], false, false});
 
-            spots_.push_back({"Select",      "SELECT",  2, {x0 + 168, y0 + 124, 52, 20}, &k[2], false, false});
-            spots_.push_back({"Start",       "START",   2, {x0 + 232, y0 + 124, 52, 20}, &k[3], false, false});
+            spots_.push_back({"Select",      "SELECT",  2, {x0 + 168, y0 + 120, 52, 20}, &k[2], false, false});
+            spots_.push_back({"Start",       "START",   2, {x0 + 232, y0 + 120, 52, 20}, &k[3], false, false});
 
-            spots_.push_back({"B Button",    "B",       1, {x0 + 314, y0 + 96, 46, 46}, &k[1], true,  false});
-            spots_.push_back({"A Button",    "A",       1, {x0 + 378, y0 + 96, 46, 46}, &k[0], true,  false});
+            spots_.push_back({"B Button",    "B",       1, {x0 + 314, y0 + 92, 46, 46}, &k[1], true,  false});
+            spots_.push_back({"A Button",    "A",       1, {x0 + 378, y0 + 92, 46, 46}, &k[0], true,  false});
 
-            // Clean external Rapid-Fire row ABOVE the NES controller shell (keeping the NES faceplate 100% authentic!)
-            spots_.push_back({"Rapid-Fire B", "TURBO B", 2, {x0 + 310, y0 - 30, 54, 22}, &tk[1], false, true});
-            spots_.push_back({"Rapid-Fire A", "TURBO A", 2, {x0 + 374, y0 - 30, 54, 22}, &tk[0], false, true});
-        } else {
+            spots_.push_back({"Rapid-Fire B", "TURBO B", 2, {x0 + 310, y0 - 28, 54, 22}, &tk[1], false, true});
+            spots_.push_back({"Rapid-Fire A", "TURBO A", 2, {x0 + 374, y0 - 28, 54, 22}, &tk[0], false, true});
+            if (p == 1) {
+                spots_.push_back({"Famicom P2 Mic", "FC MIC", 2, {x0 + 168, y0 - 28, 60, 22}, &settings_.famicom_mic_key, false, true});
+            }
+        } else if (profile_ < 6) {
+            const auto p = static_cast<std::size_t>(profile_ - 4);
             const int cw = 470;
-            const int ch = 184;
+            const int ch = 178;
             const int x0 = std::max(8, (sz.x - cw) / 2);
-            const int y0 = std::max(8, (sz.y - ch - 36) / 2);
+            const int y0 = std::max(6, (sz.y - ch - 34) / 2);
             body_rect_ = {x0, y0, cw, ch};
 
             auto& k = settings_.snes_keys[p];
@@ -228,27 +234,53 @@ private:
             spots_.push_back({"L Shoulder",  "L",      0, {x0 + 38,  y0 + 4,  92, 22}, &k[10], false, false});
             spots_.push_back({"R Shoulder",  "R",      0, {x0 + cw - 130, y0 + 4, 92, 22}, &k[11], false, false});
 
-            const int dx = x0 + 46, dy = y0 + 62;
+            const int dx = x0 + 46, dy = y0 + 58;
             spots_.push_back({"D-Pad Up",    "",       0, {dx + 28, dy + 0,  28, 28}, &k[4], false, false});
             spots_.push_back({"D-Pad Down",  "",       0, {dx + 28, dy + 54, 28, 28}, &k[5], false, false});
             spots_.push_back({"D-Pad Left",  "",       0, {dx + 0,  dy + 27, 28, 28}, &k[6], false, false});
             spots_.push_back({"D-Pad Right", "",       0, {dx + 56, dy + 27, 28, 28}, &k[7], false, false});
 
-            spots_.push_back({"Select",      "SELECT", 1, {x0 + 172, y0 + 108, 48, 20}, &k[2], false, false});
-            spots_.push_back({"Start",       "START",  1, {x0 + 230, y0 + 108, 48, 20}, &k[3], false, false});
+            spots_.push_back({"Select",      "SELECT", 1, {x0 + 172, y0 + 104, 48, 20}, &k[2], false, false});
+            spots_.push_back({"Start",       "START",  1, {x0 + 230, y0 + 104, 48, 20}, &k[3], false, false});
 
-            const int cx = x0 + 368, cy = y0 + 102;
+            const int cx = x0 + 368, cy = y0 + 98;
             spots_.push_back({"Y Button",    "Y",      0, {cx - 56, cy - 18, 36, 36}, &k[1], true, false});
             spots_.push_back({"B Button",    "B",      0, {cx - 18, cy + 16, 36, 36}, &k[0], true, false});
             spots_.push_back({"X Button",    "X",      0, {cx - 18, cy - 52, 36, 36}, &k[9], true, false});
             spots_.push_back({"A Button",    "A",      0, {cx + 20, cy - 18, 36, 36}, &k[8], true, false});
 
-            // Clean external Rapid-Fire row BELOW the SNES controller body
-            const int ty = y0 + ch + 16;
+            const int ty = y0 + ch + 14;
             spots_.push_back({"Rapid-Fire B", "TURBO B", 2, {x0 + 118, ty, 54, 22}, &tk[0], false, true});
             spots_.push_back({"Rapid-Fire Y", "TURBO Y", 2, {x0 + 180, ty, 54, 22}, &tk[1], false, true});
             spots_.push_back({"Rapid-Fire A", "TURBO A", 2, {x0 + 242, ty, 54, 22}, &tk[2], false, true});
             spots_.push_back({"Rapid-Fire X", "TURBO X", 2, {x0 + 304, ty, 54, 22}, &tk[3], false, true});
+        } else if (profile_ == 6) {
+            const int cw = 420;
+            const int ch = 204;
+            const int x0 = std::max(8, (sz.x - cw) / 2);
+            const int y0 = std::max(8, (sz.y - ch) / 2);
+            body_rect_ = {x0, y0, cw, ch};
+            for (int r = 0; r < 3; ++r) {
+                for (int c = 0; c < 4; ++c) {
+                    const int idx = r * 4 + c;
+                    const std::string num = std::to_string(idx + 1);
+                    const int bx = x0 + 36 + c * 92;
+                    const int by = y0 + 20 + r * 62;
+                    spots_.push_back({"Power Pad #" + num, "PAD " + num, 2, {bx, by, 42, 42},
+                                      &settings_.powerpad_keys[static_cast<std::size_t>(idx)], true, false});
+                }
+            }
+        } else {
+            const int cw = 468;
+            const int ch = 176;
+            const int x0 = std::max(8, (sz.x - cw) / 2);
+            const int y0 = std::max(12, (sz.y - ch) / 2);
+            body_rect_ = {x0, y0, cw, ch};
+            spots_.push_back({"Trigger / Fire Key",      "FIRE / TRIGGER", 2, {x0 + 28,  y0 + 52, 88, 28}, &settings_.pointer_keys[0], false, false});
+            spots_.push_back({"Cursor / Alt Button",     "CURSOR / ALT",   2, {x0 + 132, y0 + 52, 88, 28}, &settings_.pointer_keys[1], false, false});
+            spots_.push_back({"Super Scope Turbo",       "SCOPE TURBO",    2, {x0 + 236, y0 + 52, 88, 28}, &settings_.pointer_keys[2], false, true});
+            spots_.push_back({"Super Scope Pause",       "SCOPE PAUSE",    2, {x0 + 340, y0 + 52, 96, 28}, &settings_.pointer_keys[3], false, false});
+            spots_.push_back({"Keyboard Mode Toggle",    "KEYBOARD PASS",  2, {x0 + 160, y0 + 118, 148, 28}, &settings_.pointer_keys[4], false, true});
         }
     }
 
@@ -338,11 +370,10 @@ private:
         dc.SetPen(*wxTRANSPARENT_PEN);
         dc.DrawRectangle(0, 0, sz.x, sz.y);
 
-        const bool snes = profile_ >= 2;
+        const bool snes = profile_ == 4 || profile_ == 5;
         const wxRect b = body_rect_;
 
-        if (!snes) {
-            // Authentic NES-004 Rectangular Controller Shell (zero non-hardware text inside!)
+        if (profile_ < 4) {
             dc.SetBrush(wxBrush(wxColour(210, 212, 216)));
             dc.SetPen(wxPen(wxColour(110, 114, 122), 2));
             dc.DrawRoundedRectangle(b, 8);
@@ -352,30 +383,25 @@ private:
             dc.SetPen(wxPen(wxColour(25, 26, 30), 1));
             dc.DrawRoundedRectangle(face, 4);
 
-            // Classic center horizontal silver/gray ribs
             dc.SetBrush(wxBrush(wxColour(148, 150, 156)));
             dc.SetPen(*wxTRANSPARENT_PEN);
             for (int ry : {18, 38, 58, 78}) {
                 dc.DrawRoundedRectangle(b.x + 158, b.y + ry, 136, 12, 2);
             }
-            // Select/Start recessed light-gray well
             dc.SetBrush(wxBrush(wxColour(198, 200, 204)));
-            dc.DrawRoundedRectangle(b.x + 158, b.y + 102, 136, 52, 4);
+            dc.DrawRoundedRectangle(b.x + 158, b.y + 100, 136, 50, 4);
 
-            // D-Pad light bezel cross + center pivot
-            const int dx = b.x + 46, dy = b.y + 52;
+            const int dx = b.x + 46, dy = b.y + 50;
             dc.SetBrush(wxBrush(wxColour(185, 188, 194)));
             dc.DrawRectangle(dx + 25, dy - 3, 36, 94);
             dc.DrawRectangle(dx - 3, dy + 26, 92, 36);
             dc.SetBrush(wxBrush(wxColour(54, 56, 62)));
             dc.DrawRectangle(dx + 28, dy + 29, 30, 30);
 
-            // Light-gray square bezels around B and A
             dc.SetBrush(wxBrush(wxColour(208, 210, 214)));
-            dc.DrawRoundedRectangle(b.x + 310, b.y + 92, 54, 54, 5);
-            dc.DrawRoundedRectangle(b.x + 374, b.y + 92, 54, 54, 5);
-        } else {
-            // Authentic SNS-005 Rounded SNES Controller Shell (zero clutter text inside!)
+            dc.DrawRoundedRectangle(b.x + 310, b.y + 88, 54, 54, 5);
+            dc.DrawRoundedRectangle(b.x + 374, b.y + 88, 54, 54, 5);
+        } else if (snes) {
             dc.SetBrush(wxBrush(wxColour(175, 178, 186)));
             dc.SetPen(wxPen(wxColour(105, 108, 118), 2));
             dc.DrawRoundedRectangle(b.x + 34, b.y + 0, 100, 28, 6);
@@ -383,20 +409,31 @@ private:
 
             dc.SetBrush(wxBrush(wxColour(212, 214, 220)));
             dc.DrawRoundedRectangle(b.x + 56, b.y + 22, b.width - 112, b.height - 30, 18);
-            dc.DrawCircle(b.x + 92, b.y + 102, 78);
-            dc.DrawCircle(b.x + b.width - 92, b.y + 102, 78);
+            dc.DrawCircle(b.x + 92, b.y + 98, 76);
+            dc.DrawCircle(b.x + b.width - 92, b.y + 98, 76);
             dc.SetPen(*wxTRANSPARENT_PEN);
             dc.DrawRectangle(b.x + 88, b.y + 24, b.width - 176, b.height - 34);
 
-            // Right face dark-gray circle
             dc.SetBrush(wxBrush(wxColour(142, 145, 154)));
-            dc.DrawCircle(b.x + 368, b.y + 102, 64);
+            dc.DrawCircle(b.x + 368, b.y + 98, 62);
 
-            // D-Pad recessed circle + center
             dc.SetBrush(wxBrush(wxColour(192, 195, 202)));
-            dc.DrawCircle(b.x + 88, b.y + 103, 52);
+            dc.DrawCircle(b.x + 88, b.y + 99, 50);
             dc.SetBrush(wxBrush(wxColour(58, 60, 66)));
-            dc.DrawRectangle(b.x + 74, b.y + 89, 28, 28);
+            dc.DrawRectangle(b.x + 74, b.y + 85, 28, 28);
+        } else if (profile_ == 6) {
+            dc.SetBrush(wxBrush(wxColour(198, 202, 210)));
+            dc.SetPen(wxPen(wxColour(105, 110, 120), 2));
+            dc.DrawRoundedRectangle(b, 10);
+        } else {
+            dc.SetBrush(wxBrush(wxSystemSettings::GetColour(wxSYS_COLOUR_BTNFACE)));
+            dc.SetPen(wxPen(wxSystemSettings::GetColour(wxSYS_COLOUR_BTNSHADOW), 1));
+            dc.DrawRoundedRectangle(b, 8);
+            dc.SetFont(GetFont());
+            dc.SetTextForeground(win_fg);
+            const wxString note = "Mouse moves aim/paddle; Left-Click = Trigger/Fire, Right-Click = Offscreen/Cursor.";
+            const auto ext = dc.GetTextExtent(note);
+            dc.DrawText(note, b.x + (b.width - ext.x) / 2, b.y + 12);
         }
 
         wxFont cap_f = GetFont();
@@ -414,7 +451,6 @@ private:
             const int bound = sp.binding ? *sp.binding : 0;
             const bool is_pressed = bound > 0 && held_keys_.contains(bound);
 
-            // Draw clean hardware caption outside the button (never mixing button name with key name!)
             if (!sp.cap_label.empty() && sp.cap_pos != 0) {
                 dc.SetFont(cap_f);
                 if (sp.turbo) dc.SetTextForeground(win_fg);
@@ -430,7 +466,10 @@ private:
 
             wxColour fill(62, 65, 72);
             if (sp.round) {
-                if (snes && (sp.name == "X Button" || sp.name == "Y Button")) fill = wxColour(142, 126, 206);
+                if (profile_ == 6) {
+                    const int col = static_cast<int>(i) % 4;
+                    fill = (col == 1 || col == 2) ? wxColour(208, 44, 44) : wxColour(42, 108, 196);
+                } else if (snes && (sp.name == "X Button" || sp.name == "Y Button")) fill = wxColour(142, 126, 206);
                 else if (snes) fill = wxColour(94, 68, 176);
                 else fill = wxColour(208, 38, 38);
             } else if (sp.turbo) {
@@ -451,7 +490,6 @@ private:
                 dc.DrawRoundedRectangle(sp.hit, sp.turbo ? 5 : 4);
             }
 
-            // Inside the button, display ONLY the clean bound key (no "T:" prefix!)
             dc.SetFont(key_f);
             const wxString ktxt = is_listen ? "..." : short_key_badge(bound);
             dc.SetTextForeground(*wxWHITE);
@@ -758,27 +796,93 @@ wxPanel* SettingsWindow::build_input_page(wxWindow* parent) {
     auto* page = new wxPanel(parent, wxID_ANY);
     auto* sizer = new wxBoxSizer(wxVERTICAL);
 
+    auto* ports_box = new wxStaticBoxSizer(wxVERTICAL, page, "Connected Console Ports && Expansion");
+    auto* ports_grid = new wxFlexGridSizer(4, 6, 12);
+    ports_grid->AddGrowableCol(1, 1);
+    ports_grid->AddGrowableCol(3, 1);
+
+    wxArrayString nes_devs;
+    nes_devs.Add("Standard Joypad");
+    nes_devs.Add("Four Score (4-Player)");
+    nes_devs.Add("Zapper Light Gun");
+    nes_devs.Add("Arkanoid Vaus Paddle");
+    nes_devs.Add("Power Pad Mat");
+    nes_devs.Add("SNES Joypad");
+    nes_devs.Add("SNES Mouse");
+    nes_devs.Add("None (Unplugged)");
+    nes_devs.Add("Virtual Boy Pad");
+
+    wxArrayString fc_exps;
+    fc_exps.Add("None");
+    fc_exps.Add("Hori 4-Players Adapter");
+    fc_exps.Add("Family BASIC Keyboard");
+    fc_exps.Add("Famicom Arkanoid Vaus");
+    fc_exps.Add("Family Trainer Mat");
+    fc_exps.Add("Famicom Zapper");
+    fc_exps.Add("Konami Exciting Boxing");
+    fc_exps.Add("Subor Mouse");
+
+    wxArrayString snes_devs;
+    snes_devs.Add("None (Unplugged)");
+    snes_devs.Add("SNES Joypad");
+    snes_devs.Add("SNES Mouse");
+    snes_devs.Add("Super Scope (Port 2)");
+
+    ch_nes_port_[0] = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, nes_devs);
+    ch_nes_port_[1] = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, nes_devs);
+    ch_fc_exp_ = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, fc_exps);
+    ch_snes_port_[0] = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, snes_devs);
+    ch_snes_port_[1] = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, snes_devs);
+
+    ports_grid->Add(new wxStaticText(page, wxID_ANY, "NES Port 1:"), 0, wxALIGN_CENTER_VERTICAL);
+    ports_grid->Add(ch_nes_port_[0], 0, wxEXPAND);
+    ports_grid->Add(new wxStaticText(page, wxID_ANY, "NES Port 2:"), 0, wxALIGN_CENTER_VERTICAL);
+    ports_grid->Add(ch_nes_port_[1], 0, wxEXPAND);
+
+    ports_grid->Add(new wxStaticText(page, wxID_ANY, "SNES Port 1:"), 0, wxALIGN_CENTER_VERTICAL);
+    ports_grid->Add(ch_snes_port_[0], 0, wxEXPAND);
+    ports_grid->Add(new wxStaticText(page, wxID_ANY, "SNES Port 2:"), 0, wxALIGN_CENTER_VERTICAL);
+    ports_grid->Add(ch_snes_port_[1], 0, wxEXPAND);
+
+    ports_grid->Add(new wxStaticText(page, wxID_ANY, "FC Expansion:"), 0, wxALIGN_CENTER_VERTICAL);
+    ports_grid->Add(ch_fc_exp_, 0, wxEXPAND);
+
+    auto* gp_row = new wxBoxSizer(wxHORIZONTAL);
+    cb_joystick_ = new wxCheckBox(page, wxID_ANY, "Gamepad (P1)");
+    cb_bg_input_ = new wxCheckBox(page, wxID_ANY, "Background input");
+    gp_row->Add(cb_joystick_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
+    gp_row->Add(cb_bg_input_, 0, wxALIGN_CENTER_VERTICAL);
+    ports_grid->Add(new wxStaticText(page, wxID_ANY, "Host Input:"), 0, wxALIGN_CENTER_VERTICAL);
+    ports_grid->Add(gp_row, 0, wxALIGN_CENTER_VERTICAL);
+
+    ports_box->Add(ports_grid, 0, wxEXPAND | wxALL, 8);
+
     auto* top_row = new wxBoxSizer(wxHORIZONTAL);
-    top_row->Add(new wxStaticText(page, wxID_ANY, "Port:"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
+    top_row->Add(new wxStaticText(page, wxID_ANY, "Configure Bindings:"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
     wxArrayString profiles;
-    profiles.Add("NES / Famicom - Port 1");
-    profiles.Add("NES / Famicom - Port 2");
+    profiles.Add("NES / Famicom - Player 1");
+    profiles.Add("NES / Famicom - Player 2 (+ FC Mic)");
+    profiles.Add("NES / Famicom - Player 3 (4P)");
+    profiles.Add("NES / Famicom - Player 4 (4P)");
     profiles.Add("SNES - Port 1");
     profiles.Add("SNES - Port 2");
+    profiles.Add("Power Pad / Family Trainer (12-Pad Mat)");
+    profiles.Add("Zapper / Super Scope / Vaus / Keyboard Mode");
     ch_input_profile_ = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, profiles);
     ch_input_profile_->SetSelection(0);
-    top_row->Add(ch_input_profile_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
+    top_row->Add(ch_input_profile_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 8);
 
     auto* btn_wizard = new wxButton(page, wxID_ANY, "Map All Wizard");
-    auto* btn_clear = new wxButton(page, wxID_ANY, "Clear Pad");
+    auto* btn_clear = new wxButton(page, wxID_ANY, "Clear Profile");
     top_row->Add(btn_wizard, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 6);
     top_row->Add(btn_clear, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 14);
     top_row->AddStretchSpacer(1);
 
-    cb_joystick_ = new wxCheckBox(page, wxID_ANY, "Gamepad (P1)");
-    cb_bg_input_ = new wxCheckBox(page, wxID_ANY, "Background input");
-    top_row->Add(cb_joystick_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 10);
-    top_row->Add(cb_bg_input_, 0, wxALIGN_CENTER_VERTICAL);
+    top_row->Add(new wxStaticText(page, wxID_ANY, "Rapid-Fire:"), 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
+    sl_turbo_fire_ = new wxSlider(page, wxID_ANY, 2, 1, 10, wxDefaultPosition, {96, -1});
+    lbl_turbo_hz_ = new wxStaticText(page, wxID_ANY, "15.0 Hz", wxDefaultPosition, {60, -1});
+    top_row->Add(sl_turbo_fire_, 0, wxALIGN_CENTER_VERTICAL | wxRIGHT, 4);
+    top_row->Add(lbl_turbo_hz_, 0, wxALIGN_CENTER_VERTICAL);
 
     lbl_pad_prompt_ = new wxStaticText(page, wxID_ANY,
         "Click any button on the joypad to bind its key, right-click to clear, or press keys to test live.");
@@ -786,18 +890,30 @@ wxPanel* SettingsWindow::build_input_page(wxWindow* parent) {
         [this]() { notify_changed(); },
         [this](const wxString& msg) { if (lbl_pad_prompt_) lbl_pad_prompt_->SetLabel(msg); });
 
-    auto* turbo_box = new wxStaticBoxSizer(wxHORIZONTAL, page, "Auto-Tap / Rapid-Fire Speed");
-    sl_turbo_fire_ = new wxSlider(page, wxID_ANY, 2, 1, 10, wxDefaultPosition, {190, -1});
-    lbl_turbo_hz_ = new wxStaticText(page, wxID_ANY, "15.0 Hz  (2 frames ON / 2 OFF)");
-    turbo_box->Add(sl_turbo_fire_, 0, wxALIGN_CENTER_VERTICAL | wxALL, 8);
-    turbo_box->Add(lbl_turbo_hz_, 1, wxALIGN_CENTER_VERTICAL | wxALL, 8);
-
-    sizer->Add(top_row, 0, wxEXPAND | wxALL, 12);
-    sizer->Add(pad_canvas_, 1, wxEXPAND | wxLEFT | wxRIGHT, 12);
-    sizer->Add(lbl_pad_prompt_, 0, wxEXPAND | wxALL, 10);
-    sizer->Add(turbo_box, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 12);
+    sizer->Add(ports_box, 0, wxEXPAND | wxALL, 10);
+    sizer->Add(top_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 8);
+    sizer->Add(pad_canvas_, 1, wxEXPAND | wxLEFT | wxRIGHT, 10);
+    sizer->Add(lbl_pad_prompt_, 0, wxEXPAND | wxALL, 8);
     page->SetSizer(sizer);
 
+    for (int p = 0; p < 2; ++p) {
+        ch_nes_port_[p]->Bind(wxEVT_CHOICE, [this, p](wxCommandEvent&) {
+            const int sel = std::clamp(ch_nes_port_[p]->GetSelection(), 0, 8);
+            settings_.nes_port_device[p] = sel;
+            if (sel == 1) settings_.nes_port_device[1 - p] = 1;
+            else if (settings_.nes_port_device[1 - p] == 1) settings_.nes_port_device[1 - p] = 0;
+            refresh_from_settings();
+            notify_changed();
+        });
+        ch_snes_port_[p]->Bind(wxEVT_CHOICE, [this, p](wxCommandEvent&) {
+            settings_.snes_port_device[p] = std::clamp(ch_snes_port_[p]->GetSelection(), 0, 3);
+            notify_changed();
+        });
+    }
+    ch_fc_exp_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
+        settings_.famicom_expansion = std::clamp(ch_fc_exp_->GetSelection(), 0, 7);
+        notify_changed();
+    });
     ch_input_profile_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) { refresh_input_buttons(); });
     btn_wizard->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { if (pad_canvas_) pad_canvas_->start_wizard(); });
     btn_clear->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) { if (pad_canvas_) pad_canvas_->clear_profile_bindings(); });
@@ -906,8 +1022,7 @@ void SettingsWindow::refresh_input_buttons() {
         const int f = std::clamp(settings_.turbo_fire_frames, 1, 10);
         sl_turbo_fire_->SetValue(f);
         if (lbl_turbo_hz_) {
-            lbl_turbo_hz_->SetLabel(wxString::Format("%.1f Hz  (%d frame%s ON / %d OFF)",
-                30.0 / f, f, f == 1 ? "" : "s", f));
+            lbl_turbo_hz_->SetLabel(wxString::Format("%.1f Hz", 30.0 / f));
         }
     }
 }
@@ -1306,6 +1421,11 @@ void SettingsWindow::refresh_from_settings() {
     for (std::size_t i = 0; i < cb_snes_ch_.size(); ++i)
         cb_snes_ch_[i]->SetValue((settings_.snes_channel_mute & (1u << i)) == 0);
 
+    for (int p = 0; p < 2; ++p) {
+        ch_nes_port_[p]->SetSelection(std::clamp(settings_.nes_port_device[p], 0, 8));
+        ch_snes_port_[p]->SetSelection(std::clamp(settings_.snes_port_device[p], 0, 3));
+    }
+    ch_fc_exp_->SetSelection(std::clamp(settings_.famicom_expansion, 0, 7));
     cb_joystick_->SetValue(settings_.enable_joystick);
     cb_bg_input_->SetValue(settings_.background_input);
     refresh_input_buttons();

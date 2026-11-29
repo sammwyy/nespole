@@ -94,6 +94,9 @@ private:
     std::array<wxCheckBox*, 5> cb_nes_ch_{};
     std::array<wxCheckBox*, 8> cb_snes_ch_{};
 
+    std::array<wxChoice*, 2> ch_nes_port_{};
+    wxChoice* ch_fc_exp_{};
+    std::array<wxChoice*, 2> ch_snes_port_{};
     wxChoice* ch_input_profile_{};
     ControllerDiagramCanvas* pad_canvas_{};
     wxStaticText* lbl_pad_prompt_{};

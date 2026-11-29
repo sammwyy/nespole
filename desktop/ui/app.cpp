@@ -9,10 +9,12 @@
 #include "files/tas_file.hpp"
 #include "nes/bandai_peripherals.hpp"
 #include "nes/datach.hpp"
+#include "nes/educational_peripherals.hpp"
 #include "nes/nes.hpp"
 #include "nes/nsf.hpp"
 #include "nes/rom_header.hpp"
 #include "nes/sunsoft.hpp"
+#include "nes/waixing_peripherals.hpp"
 #include "services/audio.hpp"
 #include "services/covers.hpp"
 #include "services/updates.hpp"
@@ -105,11 +107,18 @@ enum MenuId {
     IdScanBarcode,
     IdInsertSubcart,
     IdPort1Base,
-    IdPort1Last = IdPort1Base + 6,
+    IdPort1Last = IdPort1Base + 8,
     IdPort2Base,
-    IdPort2Last = IdPort2Base + 6,
+    IdPort2Last = IdPort2Base + 8,
+    IdFcExpBase,
+    IdFcExpLast = IdFcExpBase + 7,
+    IdSnesPort1Base,
+    IdSnesPort1Last = IdSnesPort1Base + 3,
+    IdSnesPort2Base,
+    IdSnesPort2Last = IdSnesPort2Base + 3,
+    IdToggleKeyboardPass,
+    IdToolPeripheralsHub,
 
-    // Separated Video / Audio / View menu items
     IdOptRender,
     IdOptInput,
     IdOptShortcuts,
@@ -149,7 +158,6 @@ enum MenuId {
     IdThemeLight,
     IdThemeDark,
 
-    // Tools & Multi-window studio
     IdToolCpuDebugger,
     IdToolMemoryViewer,
     IdToolPpuViewer,
@@ -229,6 +237,8 @@ private:
     void switch_to_gameplay_view(bool gameplay);
 
     void on_settings_changed(bool rescan_library);
+    void sync_port_devices_to_system();
+    void dispatch_peripheral_key(int key, bool down);
     void open_settings(SettingsCategory cat);
     void ensure_tool_windows();
 
@@ -294,7 +304,6 @@ private:
     wxToolBar* tool_bar_{};
     wxMenu* recent_menu_{};
 
-    // Secondary windows
     SettingsWindow* settings_win_{};
     CpuDebuggerWindow* cpu_debug_win_{};
     MemoryViewerWindow* mem_debug_win_{};
@@ -304,8 +313,8 @@ private:
     ModsWindow* mods_win_{};
     TasPlayerWindow* tas_win_{};
     DecompilerExtractorWindow* extractor_win_{};
+    CartridgePeripheralsWindow* periph_win_{};
 
-    // Emulation runtime state
     std::unique_ptr<System> system_;
     std::unique_ptr<tas::Playback> tas_playback_;
     fs::path current_tas_path_;
@@ -314,8 +323,8 @@ private:
     std::vector<std::uint8_t> base_rom_bytes_;
     std::vector<std::uint8_t> active_rom_bytes_;
     std::vector<std::string> runtime_cli_cheats_;
-    std::array<nes::ControllerType, 2> port_devices_{nes::ControllerType::Standard, nes::ControllerType::Standard};
     wxPoint last_mouse_nes_{-1, -1};
+    bool keyboard_passthrough_{false};
     std::string base_rom_id_;
     std::string effective_rom_id_;
     std::string current_title_;
@@ -345,7 +354,6 @@ private:
     bool paused_{};
     bool closing_{};
 };
-
 
 GameplayCanvas::GameplayCanvas(MainFrame& owner)
     : wxWindow(&owner, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxWANTS_CHARS | wxFULL_REPAINT_ON_RESIZE),
@@ -414,7 +422,6 @@ bool CartridgeDropTarget::OnDropFiles(wxCoord, wxCoord, const wxArrayString& fil
     return owner_.open_rom(p);
 }
 
-
 MainFrame::MainFrame(const DesktopLaunchRequest& req)
     : wxFrame(nullptr, wxID_ANY, "Nespole", wxDefaultPosition, {1180, 760}),
       registry_(config_home_),
@@ -429,7 +436,6 @@ MainFrame::MainFrame(const DesktopLaunchRequest& req)
     }
     apply_theme();
 
-    // Apply CLI launch overrides cleanly
     for (const auto& f : req.extra_library_folders) {
         std::error_code ec;
         auto canon = fs::weakly_canonical(f, ec);
@@ -633,12 +639,21 @@ void MainFrame::ensure_tool_windows() {
     sprov.config_home = config_home_;
     extractor_win_ = new DecompilerExtractorWindow(this, std::move(sprov));
 
+    CartridgePeripheralsWindow::Bridge pbridge;
+    pbridge.system = [this]() -> System* { return system_.get(); };
+    pbridge.keyboard_passthrough = [this]() { return keyboard_passthrough_; };
+    pbridge.set_keyboard_passthrough = [this](bool v) {
+        keyboard_passthrough_ = v;
+        sync_menu_checks();
+    };
+    periph_win_ = new CartridgePeripheralsWindow(this, std::move(pbridge));
+
     const auto ic = icons::app_icon();
     for (wxFrame* w : {static_cast<wxFrame*>(settings_win_), static_cast<wxFrame*>(cpu_debug_win_),
                        static_cast<wxFrame*>(mem_debug_win_), static_cast<wxFrame*>(ppu_debug_win_),
                        static_cast<wxFrame*>(apu_debug_win_), static_cast<wxFrame*>(cheats_win_),
                        static_cast<wxFrame*>(mods_win_), static_cast<wxFrame*>(tas_win_),
-                       static_cast<wxFrame*>(extractor_win_)}) {
+                       static_cast<wxFrame*>(extractor_win_), static_cast<wxFrame*>(periph_win_)}) {
         if (w) w->SetIcon(ic);
     }
 }
@@ -702,19 +717,42 @@ void MainFrame::create_menus() {
     cart_sub->Append(IdSetDipSwitches, "Configure Cartridge / VS DIP Switches...");
     cart_sub->Append(IdScanBarcode, "Scan Datach Barcode...");
     cart_sub->Append(IdInsertSubcart, "Insert Sunsoft-4 Option Cartridge...");
+    cart_sub->Append(IdToolPeripheralsHub, "Cartridge && Expansion Peripherals Hub...");
+    cart_sub->AppendCheckItem(IdToggleKeyboardPass, "Keyboard Passthrough Mode (Family BASIC / PEC-586)");
     cart_sub->AppendSeparator();
     static constexpr const char* kPortNames[]{
         "Standard NES Joypad", "Four Score (4-Player)", "Zapper Light Gun",
-        "Arkanoid Vaus Paddle", "Power Pad", "SNES Joypad", "SNES Mouse"
+        "Arkanoid Vaus Paddle", "Power Pad Mat", "SNES Joypad", "SNES Mouse",
+        "None (Unplugged)", "Virtual Boy Pad"
     };
     auto* p1_sub = new wxMenu;
     auto* p2_sub = new wxMenu;
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < 9; ++i) {
         p1_sub->AppendRadioItem(IdPort1Base + i, kPortNames[i]);
         p2_sub->AppendRadioItem(IdPort2Base + i, kPortNames[i]);
     }
-    cart_sub->AppendSubMenu(p1_sub, "Controller Port &1");
-    cart_sub->AppendSubMenu(p2_sub, "Controller Port &2");
+    static constexpr const char* kFcExpNames[]{
+        "None", "Hori 4-Players Adapter", "Family BASIC Keyboard",
+        "Famicom Arkanoid Vaus", "Family Trainer Mat", "Famicom Zapper",
+        "Konami Exciting Boxing", "Subor Mouse"
+    };
+    auto* exp_sub = new wxMenu;
+    for (int i = 0; i < 8; ++i) exp_sub->AppendRadioItem(IdFcExpBase + i, kFcExpNames[i]);
+
+    static constexpr const char* kSnesPortNames[]{
+        "None (Unplugged)", "SNES Joypad", "SNES Mouse", "Super Scope (Port 2)"
+    };
+    auto* sp1_sub = new wxMenu;
+    auto* sp2_sub = new wxMenu;
+    for (int i = 0; i < 4; ++i) {
+        sp1_sub->AppendRadioItem(IdSnesPort1Base + i, kSnesPortNames[i]);
+        sp2_sub->AppendRadioItem(IdSnesPort2Base + i, kSnesPortNames[i]);
+    }
+    cart_sub->AppendSubMenu(p1_sub, "NES Port &1");
+    cart_sub->AppendSubMenu(p2_sub, "NES Port &2");
+    cart_sub->AppendSubMenu(exp_sub, "Famicom &Expansion Port");
+    cart_sub->AppendSubMenu(sp1_sub, "SNES Port 1");
+    cart_sub->AppendSubMenu(sp2_sub, "SNES Port 2");
     emu_menu->AppendSubMenu(cart_sub, "&Peripherals && Disk System");
     emu_menu->AppendSeparator();
     emu_menu->AppendCheckItem(IdAutoResumeToggle, "Auto-Save && Resume Session State");
@@ -796,6 +834,7 @@ void MainFrame::create_menus() {
     tools_menu->Append(IdToolCheats, "&Cheats && ROM Notes...\tCtrl+G");
     tools_menu->Append(IdToolMods, "ROM &Patches / Mods (IPS/BPS/UPS)...");
     tools_menu->Append(IdToolTasPlayer, "&TAS Movie Player (.fm2 / .bk2)...");
+    tools_menu->Append(IdToolPeripheralsHub, "Cartridge && Expansion &Peripherals Hub...");
     tools_menu->Append(IdToolExtractor, "&Decompiler && Asset Extractor...");
     tools_menu->AppendSeparator();
     tools_menu->Append(IdArrangeStudio, "&Arrange Studio Windows Around Emulator\tCtrl+Shift+A");
@@ -813,7 +852,6 @@ void MainFrame::create_menus() {
     menu_bar_->Append(help_menu, "&Help");
     SetMenuBar(menu_bar_);
 
-    // Event bindings
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { prompt_open_rom(); }, IdOpenRom);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { prompt_add_folder(); }, IdAddFolder);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
@@ -886,21 +924,45 @@ void MainFrame::create_menus() {
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { prompt_dip_switches(); }, IdSetDipSwitches);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { prompt_barcode(); }, IdScanBarcode);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { prompt_subcartridge(); }, IdInsertSubcart);
-    for (int i = 0; i < 7; ++i) {
+    Bind(wxEVT_MENU, [this](wxCommandEvent& e) {
+        keyboard_passthrough_ = e.IsChecked();
+        sync_menu_checks();
+    }, IdToggleKeyboardPass);
+    Bind(wxEVT_MENU, [this](wxCommandEvent&) {
+        ensure_tool_windows();
+        periph_win_->refresh_view();
+        periph_win_->Show();
+        periph_win_->Raise();
+    }, IdToolPeripheralsHub);
+    for (int i = 0; i < 9; ++i) {
         Bind(wxEVT_MENU, [this, i](wxCommandEvent&) {
-            const auto ct = static_cast<nes::ControllerType>(i);
-            port_devices_[0] = ct;
-            if (ct == nes::ControllerType::FourScore) port_devices_[1] = ct;
-            if (auto* n = dynamic_cast<nes::Nes*>(system_.get())) n->controllers().set_port_type(0, ct);
-            sync_menu_checks();
+            settings_.nes_port_device[0] = i;
+            if (i == 1) settings_.nes_port_device[1] = 1;
+            else if (settings_.nes_port_device[1] == 1) settings_.nes_port_device[1] = 0;
+            on_settings_changed(false);
         }, IdPort1Base + i);
         Bind(wxEVT_MENU, [this, i](wxCommandEvent&) {
-            const auto ct = static_cast<nes::ControllerType>(i);
-            port_devices_[1] = ct;
-            if (ct == nes::ControllerType::FourScore) port_devices_[0] = ct;
-            if (auto* n = dynamic_cast<nes::Nes*>(system_.get())) n->controllers().set_port_type(1, ct);
-            sync_menu_checks();
+            settings_.nes_port_device[1] = i;
+            if (i == 1) settings_.nes_port_device[0] = 1;
+            else if (settings_.nes_port_device[0] == 1) settings_.nes_port_device[0] = 0;
+            on_settings_changed(false);
         }, IdPort2Base + i);
+    }
+    for (int i = 0; i < 8; ++i) {
+        Bind(wxEVT_MENU, [this, i](wxCommandEvent&) {
+            settings_.famicom_expansion = i;
+            on_settings_changed(false);
+        }, IdFcExpBase + i);
+    }
+    for (int i = 0; i < 4; ++i) {
+        Bind(wxEVT_MENU, [this, i](wxCommandEvent&) {
+            settings_.snes_port_device[0] = i;
+            on_settings_changed(false);
+        }, IdSnesPort1Base + i);
+        Bind(wxEVT_MENU, [this, i](wxCommandEvent&) {
+            settings_.snes_port_device[1] = i;
+            on_settings_changed(false);
+        }, IdSnesPort2Base + i);
     }
 
     // Options -> SettingsWindow shortcuts
@@ -985,7 +1047,6 @@ void MainFrame::create_menus() {
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.theme_mode = 1; apply_theme(); on_settings_changed(false); }, IdThemeLight);
     Bind(wxEVT_MENU, [this](wxCommandEvent&) { settings_.theme_mode = 2; apply_theme(); on_settings_changed(false); }, IdThemeDark);
 
-    // Tools windows
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
         ensure_tool_windows();
         cpu_debug_win_->refresh_view();
@@ -1063,7 +1124,7 @@ void MainFrame::create_menus() {
             }
         }
         const wxString about = wxString("Nespole ") + NESPOLE_VERSION +
-            "\nAccuracy-focused NES, Famicom, FDS, and SNES Desktop Emulator & Reverse-Engineering Suite\n\n" +
+            "\nNES, Famicom, FDS, and SNES emulator.\n\n" +
             update_line + "\n\n"
             "Default Controls:\n"
             "  NES: X=A, Z=B, Shift=Select, Enter=Start, Arrows=D-Pad\n"
@@ -1071,7 +1132,7 @@ void MainFrame::create_menus() {
             "  Tab=Fast-Forward, Esc=Pause, F5/F7=Quick Save/Load State, Ctrl+W=Back to Gallery";
         wxMessageBox(about, "About Nespole", wxOK | wxICON_INFORMATION, this);
     }, wxID_ABOUT);
-    // Window-wide accelerator table so shortcuts work even when GameplayCanvas holds raw key focus
+
     wxAcceleratorEntry accels[]{
         {wxACCEL_CTRL, 'O', IdOpenRom},
         {wxACCEL_CTRL, 'W', IdCloseToGallery},
@@ -1220,8 +1281,24 @@ void MainFrame::open_settings(SettingsCategory cat) {
     settings_win_->open_category(cat);
 }
 
+void MainFrame::sync_port_devices_to_system() {
+    if (!system_) return;
+    if (auto* n = dynamic_cast<nes::Nes*>(system_.get())) {
+        const auto ct0 = static_cast<nes::ControllerType>(std::clamp(settings_.nes_port_device[0], 0, 8));
+        const auto ct1 = static_cast<nes::ControllerType>(std::clamp(settings_.nes_port_device[1], 0, 8));
+        n->controllers().set_port_type(0, ct0);
+        if (ct0 != nes::ControllerType::FourScore)
+            n->controllers().set_port_type(1, ct1);
+        n->controllers().set_expansion(static_cast<nes::ExpansionDevice>(std::clamp(settings_.famicom_expansion, 0, 7)));
+    } else if (auto* s = dynamic_cast<snes::Snes*>(system_.get())) {
+        s->set_port_device(0, static_cast<snes::SnesPortDevice>(std::clamp(settings_.snes_port_device[0], 0, 3)));
+        s->set_port_device(1, static_cast<snes::SnesPortDevice>(std::clamp(settings_.snes_port_device[1], 0, 3)));
+    }
+}
+
 void MainFrame::on_settings_changed(bool rescan_library) {
     settings_.save(settings_file_);
+    sync_port_devices_to_system();
     apply_theme();
     cover_loader_.set_online(settings_.online_covers);
     if (GetStatusBar()) GetStatusBar()->Show(settings_.show_statusbar);
@@ -1266,8 +1343,12 @@ void MainFrame::sync_menu_checks() {
     menu_bar_->Check(IdModelFamicom, settings_.nes_console_model == 2);
     menu_bar_->Check(IdModelPal, settings_.nes_console_model == 3);
     menu_bar_->Check(IdModelDendy, settings_.nes_console_model == 4);
-    menu_bar_->Check(IdPort1Base + static_cast<int>(port_devices_[0]), true);
-    menu_bar_->Check(IdPort2Base + static_cast<int>(port_devices_[1]), true);
+    menu_bar_->Check(IdPort1Base + std::clamp(settings_.nes_port_device[0], 0, 8), true);
+    menu_bar_->Check(IdPort2Base + std::clamp(settings_.nes_port_device[1], 0, 8), true);
+    menu_bar_->Check(IdFcExpBase + std::clamp(settings_.famicom_expansion, 0, 7), true);
+    menu_bar_->Check(IdSnesPort1Base + std::clamp(settings_.snes_port_device[0], 0, 3), true);
+    menu_bar_->Check(IdSnesPort2Base + std::clamp(settings_.snes_port_device[1], 0, 3), true);
+    menu_bar_->Check(IdToggleKeyboardPass, keyboard_passthrough_);
     menu_bar_->Check(IdSpeed50, settings_.speed_percent == 50);
     menu_bar_->Check(IdSpeed100, settings_.speed_percent == 100);
     menu_bar_->Check(IdSpeed150, settings_.speed_percent == 150);
@@ -1365,7 +1446,6 @@ void MainFrame::scan_library() {
                             : insp.mapper_name.empty() ? "NES Cartridge"
                             : ("Mapper " + std::to_string(insp.mapper_id) + " (" + insp.mapper_name + ")");
 
-                        // Short console, region (only when actually known), and mapper mini-badge tags
                         if (insp.is_snes) {
                             g.console_tag = "SNES";
                             g.mapper_tag = insp.mapper_name;
@@ -1444,7 +1524,6 @@ void MainFrame::switch_to_gameplay_view(bool gameplay) {
     Layout();
 }
 
-
 bool MainFrame::configure_fds_bios(System& target, std::string& error) const {
     fs::path bios_path = settings_.fds_bios;
     if (bios_path.empty()) {
@@ -1481,7 +1560,6 @@ bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_
     std::vector<std::uint8_t> working = raw_bytes;
     std::string patch_err;
 
-    // Apply enabled persistent ModLibrary soft-patches first
     const auto saved_mods = ModLibrary(config_home_, orig_id).list();
     if (std::any_of(saved_mods.begin(), saved_mods.end(), [](const Mod& m) { return m.enabled; })) {
         auto patched = ModLibrary::apply(working, saved_mods, patch_err);
@@ -1491,7 +1569,6 @@ bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_
         }
         working = std::move(*patched);
     }
-    // Apply any explicit CLI --patch files
     for (const auto& pfile : cli_patches) {
         auto patched = apply_patch_file(working, pfile, patch_err);
         if (!patched) {
@@ -1519,9 +1596,6 @@ bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_
             .ppu_2000_scroll_glitch = settings_.ppu_2000_glitch,
             .ram_init = static_cast<nes::RamInitPattern>(std::clamp(settings_.ram_init_pattern, 0, 2)),
         });
-        nes_inst->controllers().set_port_type(0, port_devices_[0]);
-        if (port_devices_[0] != nes::ControllerType::FourScore)
-            nes_inst->controllers().set_port_type(1, port_devices_[1]);
         next = std::move(nes_inst);
     }
 
@@ -1559,6 +1633,7 @@ bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_
     state_undo_.reset();
     battery_file_ = std::move(battery);
     system_ = std::move(next);
+    sync_port_devices_to_system();
     current_rom_path_ = canon;
     base_rom_bytes_ = std::move(raw_bytes);
     active_rom_bytes_ = std::move(working);
@@ -1599,6 +1674,8 @@ bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_
         mods_win_->open_for_rom(base_rom_id_, current_title_, current_rom_path_);
     if (extractor_win_->IsShown())
         extractor_win_->refresh_listing();
+    if (periph_win_->IsShown())
+        periph_win_->refresh_view();
 
     if (settings_.auto_resume_state && !tas_playback_) {
         const auto auto_file = config_home_ / "states" / (effective_rom_id_ + ".auto.nsp");
@@ -2016,11 +2093,71 @@ void MainFrame::save_screenshot_dialog() {
     }
 }
 
+void MainFrame::dispatch_peripheral_key(int key, bool down) {
+    auto* nes_sys = dynamic_cast<nes::Nes*>(system_.get());
+    if (!nes_sys) return;
+
+    struct FbKey { int k; unsigned r; unsigned c; };
+    static constexpr FbKey kFbMap[]{
+        {WXK_F8,0,0}, {WXK_RETURN,0,1}, {'[',0,2}, {']',0,3}, {WXK_SHIFT,0,5}, {'\\',0,6}, {WXK_END,0,7},
+        {WXK_F7,1,0}, {'@',1,1}, {':',1,2}, {';',1,3}, {'_',1,4}, {'/',1,5}, {'-',1,6}, {'^',1,7},
+        {WXK_F6,2,0}, {'O',2,1}, {'L',2,2}, {'K',2,3}, {'.',2,4}, {',',2,5}, {'P',2,6}, {'0',2,7},
+        {WXK_F5,3,0}, {'I',3,1}, {'U',3,2}, {'J',3,3}, {'M',3,4}, {'N',3,5}, {'9',3,6}, {'8',3,7},
+        {WXK_F4,4,0}, {'Y',4,1}, {'G',4,2}, {'H',4,3}, {'B',4,4}, {'V',4,5}, {'7',4,6}, {'6',4,7},
+        {WXK_F3,5,0}, {'T',5,1}, {'R',5,2}, {'D',5,3}, {'F',5,4}, {'C',5,5}, {'5',5,6}, {'4',5,7},
+        {WXK_F2,6,0}, {'W',6,1}, {'S',6,2}, {'A',6,3}, {'X',6,4}, {'Z',6,5}, {'E',6,6}, {'3',6,7},
+        {WXK_F1,7,0}, {WXK_ESCAPE,7,1}, {'Q',7,2}, {WXK_CONTROL,7,3}, {WXK_ALT,7,4}, {'2',7,6}, {'1',7,7},
+        {WXK_HOME,8,0}, {WXK_UP,8,1}, {WXK_RIGHT,8,2}, {WXK_LEFT,8,3}, {WXK_DOWN,8,4}, {' ',8,5}, {WXK_BACK,8,6}, {WXK_INSERT,8,7},
+    };
+    for (const auto& m : kFbMap) {
+        if (m.k == key) nes_sys->controllers().set_family_basic_key(m.r, m.c, down);
+    }
+
+    if (auto* pec = dynamic_cast<nes::Pec586Keyboard*>(nes_sys->peripheral(nes::PeripheralKind::Keyboard))) {
+        for (const auto& m : kFbMap) {
+            if (m.k == key) pec->set_key(m.r, m.c, down);
+        }
+    }
+
+    if (auto* xt = dynamic_cast<nes::TransformerKeyboard*>(nes_sys->peripheral(nes::PeripheralKind::Keyboard))) {
+        struct XtKey { int k; std::uint8_t sc; };
+        static constexpr XtKey kXtMap[]{
+            {WXK_ESCAPE,0x01}, {'1',0x02}, {'2',0x03}, {'3',0x04}, {'4',0x05}, {'5',0x06}, {'6',0x07},
+            {'7',0x08}, {'8',0x09}, {'9',0x0a}, {'0',0x0b}, {'-',0x0c}, {'=',0x0d}, {WXK_BACK,0x0e},
+            {WXK_TAB,0x0f}, {'Q',0x10}, {'W',0x11}, {'E',0x12}, {'R',0x13}, {'T',0x14}, {'Y',0x15},
+            {'U',0x16}, {'I',0x17}, {'O',0x18}, {'P',0x19}, {'[',0x1a}, {']',0x1b}, {WXK_RETURN,0x1c},
+            {'A',0x1e}, {'S',0x1f}, {'D',0x20}, {'F',0x21}, {'G',0x22}, {'H',0x23}, {'J',0x24},
+            {'K',0x25}, {'L',0x26}, {';',0x27}, {'\'',0x28}, {'Z',0x2c}, {'X',0x2d}, {'C',0x2e},
+            {'V',0x2f}, {'B',0x30}, {'N',0x31}, {'M',0x32}, {',',0x33}, {'.',0x34}, {'/',0x35},
+            {WXK_SHIFT,0x2a}, {' ',0x39}, {WXK_UP,0x48}, {WXK_LEFT,0x4b}, {WXK_RIGHT,0x4d}, {WXK_DOWN,0x50},
+        };
+        for (const auto& m : kXtMap) {
+            if (m.k == key) {
+                xt->submit_scancode(static_cast<std::uint8_t>(m.sc | (down ? 0x00u : 0x80u)));
+                break;
+            }
+        }
+    }
+}
 
 void MainFrame::handle_key(int key, bool down) {
     key = normalize_wx_key(key);
     if (key == WXK_NONE) return;
     keys_down_[key] = down;
+
+    if (down && key == settings_.pointer_keys[4] && key > 0) {
+        keyboard_passthrough_ = !keyboard_passthrough_;
+        sync_menu_checks();
+        if (periph_win_ && periph_win_->IsShown()) periph_win_->refresh_view();
+        show_toast(keyboard_passthrough_ ? "Keyboard Passthrough ON" : "Keyboard Passthrough OFF");
+        return;
+    }
+
+    if (keyboard_passthrough_) {
+        dispatch_peripheral_key(key, down);
+        return;
+    }
+
     if (!down) return;
 
     if (key == settings_.hotkey_pause && key > 0) {
@@ -2065,23 +2202,36 @@ void MainFrame::handle_key(int key, bool down) {
 }
 
 void MainFrame::handle_tablet_mouse(const wxPoint& pt, const wxSize& view_size, bool touching, bool click, bool right_down) {
-    auto* nes_sys = dynamic_cast<nes::Nes*>(system_.get());
-    if (!nes_sys) return;
+    if (!system_) return;
     const wxRect vp = (viewport_rect_.width > 0 && viewport_rect_.height > 0)
         ? viewport_rect_ : wxRect(0, 0, std::max(1, view_size.x), std::max(1, view_size.y));
     const bool inside = vp.Contains(pt);
+    const int sys_h = system_->height();
     const int nx = inside ? std::clamp((pt.x - vp.x) * 256 / vp.width, 0, 255) : -1;
-    const int ny = inside ? std::clamp((pt.y - vp.y) * 240 / vp.height, 0, 239) : -1;
+    const int ny = inside ? std::clamp((pt.y - vp.y) * sys_h / vp.height, 0, sys_h - 1) : -1;
     const int cl_x = std::clamp((pt.x - vp.x) * 256 / std::max(1, vp.width), 0, 255);
-    const int cl_y = std::clamp((pt.y - vp.y) * 240 / std::max(1, vp.height), 0, 239);
+    const int cl_y = std::clamp((pt.y - vp.y) * sys_h / std::max(1, vp.height), 0, sys_h - 1);
     const int dx = last_mouse_nes_.x >= 0 ? (cl_x - last_mouse_nes_.x) : 0;
     const int dy = last_mouse_nes_.y >= 0 ? (cl_y - last_mouse_nes_.y) : 0;
     last_mouse_nes_ = {cl_x, cl_y};
-    nes_sys->controllers().set_pointer({nx, ny, dx, dy, click, right_down});
-    if (auto* tablet = dynamic_cast<nes::OekaKidsTablet*>(nes_sys->peripheral(nes::PeripheralKind::Sensor))) {
-        const auto tx = static_cast<std::uint8_t>(std::clamp((pt.x - vp.x) * 240 / std::max(1, vp.width), 0, 239));
-        const auto ty = static_cast<std::uint8_t>(std::clamp((pt.y - vp.y) * 256 / std::max(1, vp.height), 0, 255));
-        tablet->set_input(tx, ty, touching && inside, click && inside);
+
+    const bool fire = click || is_key_down(settings_.pointer_keys[0]);
+    const bool alt = right_down || is_key_down(settings_.pointer_keys[1]);
+
+    if (auto* nes_sys = dynamic_cast<nes::Nes*>(system_.get())) {
+        nes_sys->controllers().set_pointer({nx, ny, dx, dy, fire, alt});
+        if (auto* tablet = dynamic_cast<nes::OekaKidsTablet*>(nes_sys->peripheral(nes::PeripheralKind::Sensor))) {
+            const auto tx = static_cast<std::uint8_t>(std::clamp((pt.x - vp.x) * 240 / std::max(1, vp.width), 0, 239));
+            const auto ty = static_cast<std::uint8_t>(std::clamp((pt.y - vp.y) * 256 / std::max(1, vp.height), 0, 255));
+            tablet->set_input(tx, ty, touching && inside, fire && inside);
+        }
+    } else if (auto* snes_sys = dynamic_cast<snes::Snes*>(system_.get())) {
+        const std::uint8_t btns = static_cast<std::uint8_t>(
+            (fire ? 1u : 0u) |
+            (alt ? 2u : 0u) |
+            (is_key_down(settings_.pointer_keys[2]) ? 4u : 0u) |
+            (is_key_down(settings_.pointer_keys[3]) ? 8u : 0u));
+        snes_sys->set_pointer(nx, ny, dx, dy, btns);
     }
 }
 
@@ -2135,33 +2285,45 @@ std::uint16_t MainFrame::poll_joystick_mask(bool snes) const {
 }
 
 std::uint16_t MainFrame::compute_input_mask(unsigned port) const {
-    if (!system_ || is_key_down(WXK_CONTROL)) return 0;
+    if (!system_ || is_key_down(WXK_CONTROL) || keyboard_passthrough_) return 0;
     const bool focused = gameplay_canvas_->HasFocus();
-    const std::size_t p = port & 1u;
+    const std::size_t p = port & 3u;
     const bool rapid_pulse = ((turbo_tick_ / static_cast<std::uint64_t>(std::max(1, settings_.turbo_fire_frames))) & 1u) == 0;
     std::uint16_t mask = 0;
     if (focused) {
         if (system_->is_snes()) {
-            const auto& map = settings_.snes_keys[p];
+            const auto& map = settings_.snes_keys[p & 1u];
             for (std::size_t i = 0; i < map.size(); ++i) {
                 if (is_key_down(map[i])) mask |= static_cast<std::uint16_t>(1u << i);
             }
             if (rapid_pulse) {
-                // SNES turbo slots: 0=B(bit0), 1=Y(bit1), 2=A(bit8), 3=X(bit9)
                 constexpr unsigned kSnesTurboBits[4]{0, 1, 8, 9};
                 for (std::size_t t = 0; t < 4; ++t) {
-                    if (is_key_down(settings_.snes_turbo_keys[p][t]))
+                    if (is_key_down(settings_.snes_turbo_keys[p & 1u][t]))
                         mask |= static_cast<std::uint16_t>(1u << kSnesTurboBits[t]);
                 }
             }
         } else {
+            if (p < 2 && settings_.nes_port_device[p] == static_cast<int>(nes::ControllerType::PowerPad)) {
+                for (std::size_t i = 0; i < 12; ++i) {
+                    if (is_key_down(settings_.powerpad_keys[i])) mask |= static_cast<std::uint16_t>(1u << i);
+                }
+                return mask;
+            }
+            if (p < 2 && settings_.nes_port_device[p] == static_cast<int>(nes::ControllerType::SnesPad)) {
+                const auto& map = settings_.snes_keys[p];
+                for (std::size_t i = 0; i < map.size(); ++i) {
+                    if (is_key_down(map[i])) mask |= static_cast<std::uint16_t>(1u << i);
+                }
+                return mask;
+            }
             const auto& map = settings_.nes_keys[p];
             for (std::size_t i = 0; i < map.size(); ++i) {
                 if (is_key_down(map[i])) mask |= static_cast<std::uint16_t>(1u << i);
             }
             if (rapid_pulse) {
-                if (is_key_down(settings_.nes_turbo_keys[p][0])) mask |= (1u << 0); // Turbo A
-                if (is_key_down(settings_.nes_turbo_keys[p][1])) mask |= (1u << 1); // Turbo B
+                if (is_key_down(settings_.nes_turbo_keys[p][0])) mask |= (1u << 0);
+                if (is_key_down(settings_.nes_turbo_keys[p][1])) mask |= (1u << 1);
             }
         }
     }
@@ -2192,7 +2354,14 @@ void MainFrame::step_emulation_slice(double elapsed) {
         if (is_key_down('7')) arcade |= ArcadeService;
         system_->set_arcade_input(arcade);
         if (auto* nes_sys = dynamic_cast<nes::Nes*>(system_.get())) {
-            nes_sys->controllers().set_famicom_mic(is_key_down('M'));
+            nes_sys->set_input(2, compute_input_mask(2));
+            nes_sys->set_input(3, compute_input_mask(3));
+            nes_sys->controllers().set_famicom_mic(!keyboard_passthrough_ && is_key_down(settings_.famicom_mic_key));
+            std::uint16_t ft_mask = 0;
+            for (std::size_t i = 0; i < 12; ++i) {
+                if (is_key_down(settings_.powerpad_keys[i])) ft_mask |= static_cast<std::uint16_t>(1u << i);
+            }
+            nes_sys->controllers().set_family_trainer_buttons(ft_mask);
         }
     } else if (tas_playback_->position() > 0 && tas_playback_->position() <= tas_playback_->movie().frame_count()) {
         const auto btns = tas_playback_->movie().frame_buttons(tas_playback_->position() - 1);
@@ -2257,6 +2426,7 @@ void MainFrame::step_emulation_slice(double elapsed) {
         if (ppu_debug_win_->IsShown()) ppu_debug_win_->refresh_view();
         if (apu_debug_win_->IsShown()) apu_debug_win_->refresh_view();
         if (tas_win_->IsShown()) tas_win_->refresh_view();
+        if (periph_win_->IsShown()) periph_win_->refresh_view();
     }
 }
 
@@ -2319,7 +2489,6 @@ void MainFrame::draw_gameplay(wxDC& dc, const wxSize& size) {
     const int draw_y = (size.y - draw_h) / 2;
     viewport_rect_ = {draw_x, draw_y, draw_w, draw_h};
 
-    // Paint only the 4 letterbox borders around the active viewport (zero full-window overdraw)
     dc.SetBrush(*wxBLACK_BRUSH);
     dc.SetPen(*wxTRANSPARENT_PEN);
     if (draw_y > 0) dc.DrawRectangle(0, 0, size.x, draw_y);
@@ -2411,7 +2580,6 @@ void MainFrame::draw_controller_overlay(wxDC& dc, const wxSize& size) const {
         const int x0 = base_x + p * (pad_w + gap);
         const int y0 = base_y;
 
-        // Controller chassis
         dc.SetBrush(wxBrush(shell_bg));
         dc.SetPen(wxPen(shell_border, 1));
         dc.DrawRectangle(x0, y0, pad_w, pad_h);
@@ -2423,39 +2591,36 @@ void MainFrame::draw_controller_overlay(wxDC& dc, const wxSize& size) const {
         };
 
         if (!snes) {
-            // NES bits: 0=A, 1=B, 2=Select, 3=Start, 4=Up, 5=Down, 6=Left, 7=Right
             const int dx = 10, dy = 8;
-            draw_box(dx + 7, dy + 0, 7, 7, (m & (1u << 4)) != 0, true);  // Up
-            draw_box(dx + 7, dy + 14, 7, 7, (m & (1u << 5)) != 0, true); // Down
-            draw_box(dx + 0, dy + 7, 7, 7, (m & (1u << 6)) != 0, true);  // Left
-            draw_box(dx + 14, dy + 7, 7, 7, (m & (1u << 7)) != 0, true); // Right
-            draw_box(dx + 7, dy + 7, 7, 7, false);                       // D-pad center
-
-            draw_box(38, 22, 9, 4, (m & (1u << 2)) != 0);                // Select
-            draw_box(50, 22, 9, 4, (m & (1u << 3)) != 0);                // Start
-
-            draw_box(66, 16, 10, 10, (m & (1u << 1)) != 0);              // B
-            draw_box(80, 16, 10, 10, (m & (1u << 0)) != 0);              // A
-        } else {
-            // SNES bits: 0=B, 1=Y, 2=Select, 3=Start, 4=Up, 5=Down, 6=Left, 7=Right, 8=A, 9=X, 10=L, 11=R
-            draw_box(6, 2, 22, 4, (m & (1u << 10)) != 0, true);          // L
-            draw_box(pad_w - 28, 2, 22, 4, (m & (1u << 11)) != 0, true); // R
-
-            const int dx = 10, dy = 14;
-            draw_box(dx + 7, dy + 0, 7, 7, (m & (1u << 4)) != 0, true);  // Up
-            draw_box(dx + 7, dy + 14, 7, 7, (m & (1u << 5)) != 0, true); // Down
-            draw_box(dx + 0, dy + 7, 7, 7, (m & (1u << 6)) != 0, true);  // Left
-            draw_box(dx + 14, dy + 7, 7, 7, (m & (1u << 7)) != 0, true); // Right
+            draw_box(dx + 7, dy + 0, 7, 7, (m & (1u << 4)) != 0, true);
+            draw_box(dx + 7, dy + 14, 7, 7, (m & (1u << 5)) != 0, true);
+            draw_box(dx + 0, dy + 7, 7, 7, (m & (1u << 6)) != 0, true);
+            draw_box(dx + 14, dy + 7, 7, 7, (m & (1u << 7)) != 0, true);
             draw_box(dx + 7, dy + 7, 7, 7, false);
 
-            draw_box(42, 28, 10, 4, (m & (1u << 2)) != 0);               // Select
-            draw_box(56, 28, 10, 4, (m & (1u << 3)) != 0);               // Start
+            draw_box(38, 22, 9, 4, (m & (1u << 2)) != 0);
+            draw_box(50, 22, 9, 4, (m & (1u << 3)) != 0);
 
-            // Diamond X / Y / B / A
-            draw_box(86, 12, 8, 8, (m & (1u << 9)) != 0);                // X (top)
-            draw_box(77, 21, 8, 8, (m & (1u << 1)) != 0);                // Y (left)
-            draw_box(95, 21, 8, 8, (m & (1u << 8)) != 0);                // A (right)
-            draw_box(86, 30, 8, 8, (m & (1u << 0)) != 0);                // B (bottom)
+            draw_box(66, 16, 10, 10, (m & (1u << 1)) != 0);
+            draw_box(80, 16, 10, 10, (m & (1u << 0)) != 0);
+        } else {
+            draw_box(6, 2, 22, 4, (m & (1u << 10)) != 0, true);
+            draw_box(pad_w - 28, 2, 22, 4, (m & (1u << 11)) != 0, true);
+
+            const int dx = 10, dy = 14;
+            draw_box(dx + 7, dy + 0, 7, 7, (m & (1u << 4)) != 0, true);
+            draw_box(dx + 7, dy + 14, 7, 7, (m & (1u << 5)) != 0, true);
+            draw_box(dx + 0, dy + 7, 7, 7, (m & (1u << 6)) != 0, true);
+            draw_box(dx + 14, dy + 7, 7, 7, (m & (1u << 7)) != 0, true);
+            draw_box(dx + 7, dy + 7, 7, 7, false);
+
+            draw_box(42, 28, 10, 4, (m & (1u << 2)) != 0);
+            draw_box(56, 28, 10, 4, (m & (1u << 3)) != 0);
+
+            draw_box(86, 12, 8, 8, (m & (1u << 9)) != 0);
+            draw_box(77, 21, 8, 8, (m & (1u << 1)) != 0);
+            draw_box(95, 21, 8, 8, (m & (1u << 8)) != 0);
+            draw_box(86, 30, 8, 8, (m & (1u << 0)) != 0);
         }
     }
 }
