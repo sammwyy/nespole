@@ -17,6 +17,7 @@
 #include "nes/waixing_peripherals.hpp"
 #include "services/audio.hpp"
 #include "services/covers.hpp"
+#include "services/http.hpp"
 #include "services/updates.hpp"
 #include "snes/snes.hpp"
 #include "tools/extractor.hpp"
@@ -295,7 +296,9 @@ private:
 
     bool save_battery(bool interactive);
     void record_elapsed_playtime();
-    bool configure_fds_bios(System& target, std::string& error) const;
+    bool download_openfamidisk_bios(fs::path& out_path, std::string& error);
+    bool prompt_missing_fds_bios(fs::path& out_path, std::string& error);
+    bool configure_fds_bios(System& target, std::string& error);
     void apply_active_cheats();
 
     void set_paused(bool p);
@@ -2071,16 +2074,135 @@ void MainFrame::switch_to_gameplay_view(bool gameplay) {
     Layout();
 }
 
-bool MainFrame::configure_fds_bios(System& target, std::string& error) const {
+bool MainFrame::download_openfamidisk_bios(fs::path& out_path, std::string& error) {
+    wxBusyCursor wait;
+    auto resp = gui::https_get(
+        "github.com",
+        "/sammwyy/openfamidisk/releases/latest/download/disksys.rom",
+        nes::fds_bios_size + 1024);
+
+    if (resp.status != 200 || resp.body.size() != nes::fds_bios_size) {
+        const auto rel = gui::https_get("api.github.com", "/repos/sammwyy/openfamidisk/releases/latest", 256 * 1024);
+        if (rel.status == 200) {
+            const auto doc = nlohmann::json::parse(rel.body, nullptr, false);
+            if (doc.is_object() && doc.contains("assets") && doc["assets"].is_array()) {
+                for (const auto& asset : doc["assets"]) {
+                    if (!asset.is_object() || asset.value("name", std::string{}) != "disksys.rom") continue;
+                    const auto url = asset.value("browser_download_url", std::string{});
+                    constexpr std::string_view prefix = "https://";
+                    if (url.starts_with(prefix)) {
+                        const auto rest = url.substr(prefix.size());
+                        const auto slash = rest.find('/');
+                        if (slash != std::string::npos) {
+                            resp = gui::https_get(rest.substr(0, slash), rest.substr(slash), nes::fds_bios_size + 1024);
+                        }
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    if (resp.status != 200 || resp.body.size() != nes::fds_bios_size) {
+        error = "Could not download OpenFamiDisk (disksys.rom, 8 KiB) from GitHub Releases.";
+        return false;
+    }
+
+    std::error_code ec;
+    fs::create_directories(config_home_, ec);
+    const fs::path dest = config_home_ / "disksys.rom";
+    if (ec || !write_battery_file(dest, {reinterpret_cast<const std::uint8_t*>(resp.body.data()), resp.body.size()})) {
+        error = "Could not save downloaded BIOS to: " + path_utf8(dest);
+        return false;
+    }
+
+    settings_.fds_bios = dest;
+    applied_settings_.fds_bios = dest;
+    mark_settings_dirty();
+    if (settings_win_ && settings_win_->IsShown()) settings_win_->refresh_from_settings();
+    out_path = dest;
+    show_toast("Downloaded OpenFamiDisk BIOS");
+    return true;
+}
+
+bool MainFrame::prompt_missing_fds_bios(fs::path& out_path, std::string& error) {
+    enum {
+        ActDownload = 1001,
+        ActBrowse = 1002,
+    };
+
+    wxDialog dlg(this, wxID_ANY, "Famicom Disk System BIOS Required",
+                 wxDefaultPosition, wxDefaultSize, wxDEFAULT_DIALOG_STYLE);
+    auto* root = new wxBoxSizer(wxVERTICAL);
+
+    auto* msg = new wxStaticText(&dlg, wxID_ANY,
+        "Famicom Disk System games require an 8 KiB BIOS image (disksys.rom).\n\n"
+        "Would you like to download the open-source OpenFamiDisk BIOS from GitHub,\n"
+        "select an existing BIOS file from your computer, or cancel?");
+    root->Add(msg, 0, wxALL, 16);
+
+    auto* btn_row = new wxBoxSizer(wxHORIZONTAL);
+    auto* btn_dl = new wxButton(&dlg, ActDownload, "Download OpenFamiDisk");
+    auto* btn_browse = new wxButton(&dlg, ActBrowse, "Load BIOS File...");
+    auto* btn_cancel = new wxButton(&dlg, wxID_CANCEL, "Cancel");
+    btn_dl->SetDefault();
+
+    btn_row->Add(btn_dl, 0, wxRIGHT, 8);
+    btn_row->Add(btn_browse, 0, wxRIGHT, 16);
+    btn_row->AddStretchSpacer(1);
+    btn_row->Add(btn_cancel, 0);
+    root->Add(btn_row, 0, wxEXPAND | wxLEFT | wxRIGHT | wxBOTTOM, 14);
+
+    dlg.SetSizerAndFit(root);
+    dlg.CentreOnParent();
+
+    btn_dl->Bind(wxEVT_BUTTON, [&dlg](wxCommandEvent&) { dlg.EndModal(ActDownload); });
+    btn_browse->Bind(wxEVT_BUTTON, [&dlg](wxCommandEvent&) { dlg.EndModal(ActBrowse); });
+
+    const int choice = dlg.ShowModal();
+    if (choice == ActDownload) {
+        return download_openfamidisk_bios(out_path, error);
+    }
+    if (choice == ActBrowse) {
+        wxFileDialog fdlg(this, "Select FDS BIOS (disksys.rom)", wxEmptyString, "disksys.rom",
+                          "BIOS ROM (*.rom;*.bin)|*.rom;*.bin|All files (*.*)|*.*",
+                          wxFD_OPEN | wxFD_FILE_MUST_EXIST);
+        if (fdlg.ShowModal() != wxID_OK) {
+            error.clear();
+            return false;
+        }
+        const auto picked = path_from_wx(fdlg.GetPath());
+        const auto test_bytes = read_file_bytes(picked, nes::fds_bios_size + 1);
+        if (test_bytes.size() != nes::fds_bios_size) {
+            error = "Selected file is not a valid 8 KiB (8192-byte) FDS BIOS.";
+            return false;
+        }
+        settings_.fds_bios = picked;
+        applied_settings_.fds_bios = picked;
+        mark_settings_dirty();
+        if (settings_win_ && settings_win_->IsShown()) settings_win_->refresh_from_settings();
+        out_path = picked;
+        return true;
+    }
+
+    error.clear();
+    return false;
+}
+
+bool MainFrame::configure_fds_bios(System& target, std::string& error) {
     fs::path bios_path = settings_.fds_bios;
+    std::error_code ec;
+    if (!bios_path.empty() && !fs::is_regular_file(bios_path, ec)) {
+        bios_path.clear();
+    }
     if (bios_path.empty()) {
         const auto fallback = config_home_ / "disksys.rom";
-        std::error_code ec;
         if (fs::is_regular_file(fallback, ec)) bios_path = fallback;
     }
     if (bios_path.empty()) {
-        error = "FDS BIOS (disksys.rom, 8 KiB) is not configured. Set it in Options -> Directories & BIOS.";
-        return false;
+        if (!prompt_missing_fds_bios(bios_path, error)) {
+            return false;
+        }
     }
     const auto bios = read_file_bytes(bios_path, nes::fds_bios_size + 1);
     if (bios.empty()) {
@@ -2148,7 +2270,7 @@ bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_
 
     std::string load_err;
     if (!next->is_snes() && (is_fds_file(file) || nes::is_fds_image(working)) && !configure_fds_bios(*next, load_err)) {
-        report_error(wx_utf8(load_err));
+        if (!load_err.empty()) report_error(wx_utf8(load_err));
         return false;
     }
 
@@ -2504,7 +2626,7 @@ bool MainFrame::start_tas_movie(const fs::path& movie_file) {
         std::string bios_err;
         if ((is_fds_file(current_rom_path_) || nes::is_fds_image(active_rom_bytes_)) &&
             !configure_fds_bios(*rebuilt, bios_err)) {
-            report_error(wx_utf8(bios_err));
+            if (!bios_err.empty()) report_error(wx_utf8(bios_err));
             return false;
         }
         system_ = std::move(rebuilt);
