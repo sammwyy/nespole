@@ -53,6 +53,7 @@ private:
 
     EmulatorHostBridge host_;
     std::set<std::uint32_t> breakpoints_;
+    bool breakpoints_dirty_{true};
     std::optional<std::uint32_t> temp_step_over_bp_;
     std::optional<std::uint32_t> hit_pc_, skip_pc_;
     std::ofstream trace_stream_;
@@ -82,6 +83,7 @@ private:
     int space_index_{0};
     std::uint32_t base_addr_{0};
     std::vector<std::uint32_t> watches_;
+    std::string last_hex_dump_;
 
     wxChoice* ch_space_{};
     wxTextCtrl* txt_goto_{};
@@ -134,6 +136,7 @@ public:
 private:
     EmulatorHostBridge host_;
     std::function<void()> on_mute_changed_;
+    int last_apu_mode_{-1};
     OscilloscopeCanvas* scope_canvas_{};
     std::array<wxCheckBox*, 8> ch_enable_{};
     std::array<wxGauge*, 8> ch_meter_{};

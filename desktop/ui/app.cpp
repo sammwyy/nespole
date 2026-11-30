@@ -22,11 +22,19 @@
 #include "tools/extractor.hpp"
 #include "ui/debugger_windows.hpp"
 #include "ui/gallery_panel.hpp"
+#include "ui/gl_presenter.hpp"
 #include "ui/icons.hpp"
 #include "ui/settings_window.hpp"
 #include "ui/tool_windows.hpp"
 #include "ui/wx_helpers.hpp"
 #include "version.hpp"
+
+#ifdef _WIN32
+#include <mmsystem.h>
+#ifdef PlaySound
+#undef PlaySound
+#endif
+#endif
 
 #include <wx/app.h>
 #include <wx/artprov.h>
@@ -37,6 +45,7 @@
 #include <wx/display.h>
 #include <wx/dnd.h>
 #include <wx/filedlg.h>
+#include <wx/glcanvas.h>
 #include <wx/joystick.h>
 #include <wx/menu.h>
 #include <wx/msgdlg.h>
@@ -185,17 +194,35 @@ struct StateUndoSnapshot {
 
 class MainFrame;
 
-class GameplayCanvas final : public wxWindow {
+class SwGameplayCanvas final : public wxWindow {
 public:
-    explicit GameplayCanvas(MainFrame& owner);
+    SwGameplayCanvas(wxWindow* parent, MainFrame& owner);
 
 private:
     void OnPaint(wxPaintEvent&);
-    void OnKey(wxKeyEvent&);
-    void OnFocusLoss(wxFocusEvent&);
-    void OnMouse(wxMouseEvent&);
     MainFrame& owner_;
 };
+
+#if wxUSE_GLCANVAS
+class GlGameplayCanvas final : public wxGLCanvas {
+public:
+    GlGameplayCanvas(wxWindow* parent, MainFrame& owner, const wxGLAttributes& attrs);
+    ~GlGameplayCanvas() override;
+
+    bool can_render_gl() const { return !gl_failed_ && IsShownOnScreen(); }
+    bool present_direct(bool vsync);
+    void shutdown_gl();
+
+private:
+    void OnPaint(wxPaintEvent&);
+    MainFrame& owner_;
+    std::unique_ptr<wxGLContext> gl_ctx_;
+    gl::Presenter presenter_;
+    bool gl_failed_{false};
+};
+#endif
+
+void bind_gameplay_input_events(wxWindow* win, MainFrame& owner);
 
 class CartridgeDropTarget final : public wxFileDropTarget {
 public:
@@ -213,6 +240,8 @@ public:
 
     bool open_rom(const fs::path& file, const std::vector<fs::path>& cli_patches = {});
     void close_to_gallery();
+    void build_gl_scene(gl::SceneParams& sc, const wxSize& logical_size, const wxSize& physical_size);
+    void present_gameplay(wxDC& window_dc, const wxSize& size);
     void draw_gameplay(wxDC& dc, const wxSize& size);
     void draw_controller_overlay(wxDC& dc, const wxSize& size) const;
     void handle_key(int key, bool down);
@@ -221,8 +250,12 @@ public:
     void apply_launch_post_actions(const DesktopLaunchRequest& req);
 
 private:
-    friend class GameplayCanvas;
+    friend class SwGameplayCanvas;
+#if wxUSE_GLCANVAS
+    friend class GlGameplayCanvas;
+#endif
     friend class CartridgeDropTarget;
+    friend void bind_gameplay_input_events(wxWindow* win, MainFrame& owner);
 
     void create_menus();
     void create_toolbar();
@@ -236,7 +269,14 @@ private:
     void scan_library();
     void switch_to_gameplay_view(bool gameplay);
 
-    void on_settings_changed(bool rescan_library);
+    void mark_settings_dirty();
+    void flush_settings_save();
+    void update_high_res_timer();
+    void refresh_display_hz();
+    void reset_frame_pacer();
+    bool step_single_frame(const InstructionHook& hook);
+    void present_active_frame(bool vsync);
+    void on_settings_changed(bool rescan_library, bool from_settings_window = false);
     void sync_port_devices_to_system();
     void dispatch_peripheral_key(int key, bool down);
     void open_settings(SettingsCategory cat);
@@ -291,15 +331,36 @@ private:
     fs::path config_home_{config_dir()};
     fs::path settings_file_{config_home_ / "desktop_settings.json"};
     DesktopSettings settings_;
+    DesktopSettings applied_settings_;
+    bool settings_dirty_{false};
+    Clock::time_point settings_save_deadline_{};
     RomRegistry registry_;
     gui::CoverLoader cover_loader_;
     std::unique_ptr<gui::UpdateCheck> update_check_;
     gui::Audio audio_;
+#if !defined(_WIN32) && wxUSE_JOYSTICK
     std::unique_ptr<wxJoystick> joystick_;
+#endif
+    int joy_xmin_{0};
+    int joy_xmax_{65535};
+    int joy_ymin_{0};
+    int joy_ymax_{65535};
+    mutable bool joy_caps_ready_{false};
+    mutable Clock::time_point joy_retry_after_{};
+
+    struct CachedRomScan {
+        std::uintmax_t file_size{};
+        fs::file_time_type mtime{};
+        LibraryGame game;
+    };
+    std::unordered_map<std::string, CachedRomScan> rom_scan_cache_;
 
     wxSimplebook* view_stack_{};
     GalleryPanel* gallery_panel_{};
-    GameplayCanvas* gameplay_canvas_{};
+    wxWindow* gameplay_canvas_{};
+#if wxUSE_GLCANVAS
+    GlGameplayCanvas* gl_canvas_{};
+#endif
     wxMenuBar* menu_bar_{};
     wxToolBar* tool_bar_{};
     wxMenu* recent_menu_{};
@@ -330,84 +391,181 @@ private:
     std::string current_title_;
     std::optional<StateUndoSnapshot> state_undo_;
 
-    wxBitmap screen_bmp_;
+    wxBitmap canvas_backbuffer_;
+    wxBitmap hud_bmp_;
+    wxFont hud_font_;
+    std::array<char, 96> hud_line0_{};
+    std::array<char, 96> hud_line1_{};
+    std::array<char, 96> hud_line2_{};
+    mutable std::array<wxBitmap, 2> pad_ovl_bmp_{};
+    mutable std::array<std::uint32_t, 2> pad_ovl_key_{0, 0};
+    wxBitmap toast_bmp_;
+    std::vector<std::uint8_t> toast_rgba_;
+    int toast_w_{};
+    int toast_h_{};
+    std::uint64_t toast_seq_{};
     FastScalerCache scaler_;
     wxRect viewport_rect_{0, 0, 256, 240};
     std::array<std::uint16_t, 2> active_pad_mask_{};
     std::uint64_t turbo_tick_{};
     int cached_toolbar_style_{-1};
+    int cached_toolbar_pause_icon_{-1};
+    std::array<wxString, 4> last_status_text_{};
     bool frame_dirty_{true};
     float last_frame_ms_{};
-    std::unordered_map<int, bool> keys_down_;
+    std::array<bool, 512> keys_down_fast_{};
+    std::unordered_map<int, bool> keys_down_ext_;
 
     wxTimer timer_;
     Clock::time_point last_tick_{Clock::now()};
     Clock::time_point session_started_{};
     Clock::time_point toast_until_{};
     std::string toast_text_;
+    bool toast_was_visible_{false};
+    std::string last_seen_update_;
 
     double frame_accum_{};
+    Clock::time_point next_frame_deadline_{Clock::now()};
+    int display_refresh_hz_{60};
+    unsigned vsync_fast_swaps_{};
+    bool vsync_driver_off_{};
     double fps_window_sec_{};
     double debug_refresh_sec_{};
     unsigned fps_frame_counter_{};
     float measured_fps_{};
     bool paused_{};
     bool closing_{};
+    bool high_res_timer_active_{};
 };
 
-GameplayCanvas::GameplayCanvas(MainFrame& owner)
-    : wxWindow(&owner, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxWANTS_CHARS | wxFULL_REPAINT_ON_RESIZE),
-      owner_(owner) {
-    SetBackgroundStyle(wxBG_STYLE_PAINT);
-    Bind(wxEVT_PAINT, &GameplayCanvas::OnPaint, this);
-    Bind(wxEVT_KEY_DOWN, &GameplayCanvas::OnKey, this);
-    Bind(wxEVT_KEY_UP, &GameplayCanvas::OnKey, this);
-    Bind(wxEVT_KILL_FOCUS, &GameplayCanvas::OnFocusLoss, this);
-    Bind(wxEVT_LEFT_DOWN, &GameplayCanvas::OnMouse, this);
-    Bind(wxEVT_LEFT_UP, &GameplayCanvas::OnMouse, this);
-    Bind(wxEVT_RIGHT_DOWN, &GameplayCanvas::OnMouse, this);
-    Bind(wxEVT_RIGHT_UP, &GameplayCanvas::OnMouse, this);
-    Bind(wxEVT_MOTION, &GameplayCanvas::OnMouse, this);
-    Bind(wxEVT_LEFT_DCLICK, [this](wxMouseEvent&) {
-        const bool next_fs = !owner_.IsFullScreen();
-        owner_.ShowFullScreen(next_fs, wxFULLSCREEN_NOBORDER | wxFULLSCREEN_NOCAPTION);
-        owner_.update_toolbar_visibility();
-        owner_.sync_menu_checks();
+void bind_gameplay_input_events(wxWindow* win, MainFrame& owner) {
+    win->Bind(wxEVT_ERASE_BACKGROUND, [](wxEraseEvent&) {});
+    win->Bind(wxEVT_KEY_DOWN, [&owner](wxKeyEvent& ev) {
+        if (ev.ControlDown() || ev.AltDown()) {
+            const int kc = normalize_wx_key(ev.GetKeyCode());
+            if (ev.GetEventType() == wxEVT_KEY_DOWN && ev.ControlDown() && kc == 'W') {
+                owner.close_to_gallery();
+                return;
+            }
+            ev.Skip();
+            return;
+        }
+        owner.handle_key(ev.GetKeyCode(), true);
+    });
+    win->Bind(wxEVT_KEY_UP, [&owner](wxKeyEvent& ev) {
+        if (ev.ControlDown() || ev.AltDown()) {
+            ev.Skip();
+            return;
+        }
+        owner.handle_key(ev.GetKeyCode(), false);
+    });
+    win->Bind(wxEVT_KILL_FOCUS, [&owner](wxFocusEvent& ev) {
+        owner.clear_keys();
+        if (owner.settings_.pause_on_focus_loss && owner.system_ && !owner.paused_) {
+            owner.set_paused(true);
+        }
+        ev.Skip();
+    });
+    const auto mouse_fn = [win, &owner](wxMouseEvent& ev) {
+        if (ev.LeftDown()) win->SetFocus();
+        owner.handle_tablet_mouse(ev.GetPosition(), win->GetClientSize(),
+                                  ev.Dragging() || ev.LeftIsDown(), ev.LeftIsDown(), ev.RightIsDown());
+        ev.Skip();
+    };
+    win->Bind(wxEVT_LEFT_DOWN, mouse_fn);
+    win->Bind(wxEVT_LEFT_UP, mouse_fn);
+    win->Bind(wxEVT_RIGHT_DOWN, mouse_fn);
+    win->Bind(wxEVT_RIGHT_UP, mouse_fn);
+    win->Bind(wxEVT_MOTION, mouse_fn);
+    win->Bind(wxEVT_LEFT_DCLICK, [&owner](wxMouseEvent&) {
+        const bool next_fs = !owner.IsFullScreen();
+        owner.ShowFullScreen(next_fs, wxFULLSCREEN_NOBORDER | wxFULLSCREEN_NOCAPTION);
+        owner.refresh_display_hz();
+        owner.reset_frame_pacer();
+        owner.update_toolbar_visibility();
+        owner.sync_menu_checks();
     });
 }
 
-void GameplayCanvas::OnPaint(wxPaintEvent&) {
+SwGameplayCanvas::SwGameplayCanvas(wxWindow* parent, MainFrame& owner)
+    : wxWindow(parent, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxWANTS_CHARS | wxFULL_REPAINT_ON_RESIZE),
+      owner_(owner) {
+    SetBackgroundStyle(wxBG_STYLE_PAINT);
+    bind_gameplay_input_events(this, owner_);
+    Bind(wxEVT_PAINT, &SwGameplayCanvas::OnPaint, this);
+}
+
+void SwGameplayCanvas::OnPaint(wxPaintEvent&) {
     wxPaintDC dc(this);
-    owner_.draw_gameplay(dc, GetClientSize());
+    owner_.present_gameplay(dc, GetClientSize());
 }
 
-void GameplayCanvas::OnKey(wxKeyEvent& ev) {
-    if (ev.ControlDown() || ev.AltDown()) {
-        const int kc = normalize_wx_key(ev.GetKeyCode());
-        if (ev.GetEventType() == wxEVT_KEY_DOWN && ev.ControlDown() && kc == 'W') {
-            owner_.close_to_gallery();
-            return;
+#if wxUSE_GLCANVAS
+GlGameplayCanvas::GlGameplayCanvas(wxWindow* parent, MainFrame& owner, const wxGLAttributes& attrs)
+    : wxGLCanvas(parent, attrs, wxID_ANY, wxDefaultPosition, wxDefaultSize, wxWANTS_CHARS | wxFULL_REPAINT_ON_RESIZE),
+      owner_(owner) {
+    bind_gameplay_input_events(this, owner_);
+    Bind(wxEVT_PAINT, &GlGameplayCanvas::OnPaint, this);
+}
+
+GlGameplayCanvas::~GlGameplayCanvas() {
+    shutdown_gl();
+}
+
+void GlGameplayCanvas::shutdown_gl() {
+    if (gl_ctx_) {
+        if (IsShownOnScreen()) {
+            SetCurrent(*gl_ctx_);
+            presenter_.shutdown();
         }
-        ev.Skip();
-        return;
+        gl_ctx_.reset();
     }
-    owner_.handle_key(ev.GetKeyCode(), ev.GetEventType() == wxEVT_KEY_DOWN);
 }
 
-void GameplayCanvas::OnFocusLoss(wxFocusEvent& ev) {
-    owner_.clear_keys();
-    if (owner_.settings_.pause_on_focus_loss && owner_.system_ && !owner_.paused_) {
-        owner_.set_paused(true);
+bool GlGameplayCanvas::present_direct(bool vsync) {
+    if (gl_failed_ || !IsShownOnScreen()) return false;
+    if (!gl_ctx_) {
+        wxGLContextAttrs cattrs;
+        cattrs.PlatformDefaults().EndList();
+        auto ctx = std::make_unique<wxGLContext>(this, nullptr, &cattrs);
+        if (!ctx->IsOK()) {
+            ctx = std::make_unique<wxGLContext>(this);
+        }
+        if (!ctx->IsOK()) {
+            gl_failed_ = true;
+            return false;
+        }
+        gl_ctx_ = std::move(ctx);
     }
-    ev.Skip();
+    if (!SetCurrent(*gl_ctx_)) {
+        gl_failed_ = true;
+        return false;
+    }
+
+    const wxSize log_sz = GetClientSize();
+    const double dpi = std::max(1.0, GetContentScaleFactor());
+    const wxSize phys_sz{
+        std::max(1, static_cast<int>(std::round(log_sz.x * dpi))),
+        std::max(1, static_cast<int>(std::round(log_sz.y * dpi)))
+    };
+
+    presenter_.set_vsync(vsync);
+    gl::SceneParams sc;
+    owner_.build_gl_scene(sc, log_sz, phys_sz);
+    const auto vp = presenter_.render(sc);
+    owner_.viewport_rect_ = {vp.x, vp.y, vp.w, vp.h};
+    owner_.frame_dirty_ = false;
+    SwapBuffers();
+    return true;
 }
 
-void GameplayCanvas::OnMouse(wxMouseEvent& ev) {
-    if (ev.LeftDown()) SetFocus();
-    owner_.handle_tablet_mouse(ev.GetPosition(), GetClientSize(),
-                               ev.Dragging() || ev.LeftIsDown(), ev.LeftIsDown(), ev.RightIsDown());
-    ev.Skip();
+void GlGameplayCanvas::OnPaint(wxPaintEvent&) {
+    wxPaintDC dc(this);
+    if (!present_direct(true)) {
+        owner_.present_gameplay(dc, GetClientSize());
+    }
 }
+#endif
 
 bool CartridgeDropTarget::OnDropFiles(wxCoord, wxCoord, const wxArrayString& filenames) {
     if (filenames.empty()) return false;
@@ -466,10 +624,28 @@ MainFrame::MainFrame(const DesktopLaunchRequest& req)
     cover_loader_.set_online(settings_.online_covers);
     if (settings_.check_updates) update_check_ = std::make_unique<gui::UpdateCheck>();
 
-#if wxUSE_JOYSTICK
+#if defined(_WIN32)
+    {
+        JOYCAPSW jc{};
+        if (joyGetDevCapsW(JOYSTICKID1, &jc, sizeof(jc)) == JOYERR_NOERROR) {
+            joy_xmin_ = static_cast<int>(jc.wXmin);
+            joy_xmax_ = static_cast<int>(jc.wXmax);
+            joy_ymin_ = static_cast<int>(jc.wYmin);
+            joy_ymax_ = static_cast<int>(jc.wYmax);
+            joy_caps_ready_ = true;
+        }
+    }
+#elif wxUSE_JOYSTICK
     if (wxJoystick::GetNumberJoysticks() > 0) {
         auto js = std::make_unique<wxJoystick>(wxJOYSTICK1);
-        if (js->IsOk()) joystick_ = std::move(js);
+        if (js->IsOk()) {
+            joy_xmin_ = js->GetXMin();
+            joy_xmax_ = js->GetXMax();
+            joy_ymin_ = js->GetYMin();
+            joy_ymax_ = js->GetYMax();
+            joy_caps_ready_ = true;
+            joystick_ = std::move(js);
+        }
     }
 #endif
 
@@ -489,6 +665,7 @@ MainFrame::MainFrame(const DesktopLaunchRequest& req)
     ensure_tool_windows();
     scan_library();
     switch_to_gameplay_view(false);
+    applied_settings_ = settings_;
     sync_menu_checks();
     update_window_title();
     update_status_bar();
@@ -511,6 +688,13 @@ MainFrame::MainFrame(const DesktopLaunchRequest& req)
 
 MainFrame::~MainFrame() {
     timer_.Stop();
+    flush_settings_save();
+#ifdef _WIN32
+    if (high_res_timer_active_) {
+        timeEndPeriod(1);
+        high_res_timer_active_ = false;
+    }
+#endif
 }
 
 void MainFrame::create_layout() {
@@ -533,7 +717,8 @@ void MainFrame::create_layout() {
     cb.on_toggle_favorite = [this](const LibraryGame& g) {
         registry_.toggle_favorite(g.rom_id, g.title, g.path);
         registry_.save();
-        scan_library();
+        gallery_panel_->sync_registry(registry_);
+        update_status_bar();
     };
     cb.on_manage_cheats = [this](const LibraryGame& g) {
         ensure_tool_windows();
@@ -549,12 +734,14 @@ void MainFrame::create_layout() {
     };
     cb.on_view_mode_changed = [this](GalleryViewMode m) {
         settings_.gallery_mode = m;
-        settings_.save(settings_file_);
+        applied_settings_.gallery_mode = m;
+        mark_settings_dirty();
         sync_menu_checks();
     };
     cb.on_inspector_toggled = [this](bool vis) {
         settings_.show_rom_sidebar = vis;
-        settings_.save(settings_file_);
+        applied_settings_.show_rom_sidebar = vis;
+        mark_settings_dirty();
         sync_menu_checks();
     };
 
@@ -565,7 +752,23 @@ void MainFrame::create_layout() {
         settings_.grid_badge_region,
         settings_.grid_badge_mapper
     });
-    gameplay_canvas_ = new GameplayCanvas(*this);
+#if wxUSE_GLCANVAS
+    {
+        wxGLAttributes gl_attrs;
+        gl_attrs.PlatformDefaults().RGBA().DoubleBuffer().EndList();
+        if (!wxGLCanvas::IsDisplaySupported(gl_attrs)) {
+            gl_attrs.Reset();
+            gl_attrs.Defaults().EndList();
+        }
+        if (wxGLCanvas::IsDisplaySupported(gl_attrs)) {
+            gl_canvas_ = new GlGameplayCanvas(view_stack_, *this, gl_attrs);
+            gameplay_canvas_ = gl_canvas_;
+        }
+    }
+#endif
+    if (!gameplay_canvas_) {
+        gameplay_canvas_ = new SwGameplayCanvas(view_stack_, *this);
+    }
 
     view_stack_->AddPage(gallery_panel_, "Gallery");
     view_stack_->AddPage(gameplay_canvas_, "Gameplay");
@@ -578,7 +781,7 @@ void MainFrame::ensure_tool_windows() {
     if (settings_win_) return;
 
     settings_win_ = new SettingsWindow(this, settings_, [this](bool rescan) {
-        on_settings_changed(rescan);
+        on_settings_changed(rescan, true);
     });
 
     EmulatorHostBridge host;
@@ -600,7 +803,13 @@ void MainFrame::ensure_tool_windows() {
     mem_debug_win_ = new MemoryViewerWindow(this, host);
     ppu_debug_win_ = new PpuViewerWindow(this, host);
     apu_debug_win_ = new ApuViewerWindow(this, host, [this]() {
-        settings_.save(settings_file_);
+        applied_settings_.nes_channel_mute = settings_.nes_channel_mute;
+        applied_settings_.snes_channel_mute = settings_.snes_channel_mute;
+        if (system_) {
+            system_->set_audio_mute(system_->is_snes() ? settings_.snes_channel_mute : settings_.nes_channel_mute);
+        }
+        mark_settings_dirty();
+        sync_menu_checks();
         if (settings_win_->IsShown()) settings_win_->refresh_from_settings();
     });
 
@@ -608,7 +817,7 @@ void MainFrame::ensure_tool_windows() {
     cctx.config_home = config_home_;
     cctx.registry = &registry_;
     cctx.on_cheats_updated = [this]() { apply_active_cheats(); };
-    cctx.on_registry_updated = [this]() { scan_library(); };
+    cctx.on_registry_updated = [this]() { gallery_panel_->sync_registry(registry_); };
     cheats_win_ = new CheatsWindow(this, std::move(cctx));
 
     mods_win_ = new ModsWindow(this, config_home_, [this](const fs::path& rom_path) {
@@ -884,7 +1093,8 @@ void MainFrame::create_menus() {
     for (int i = 0; i < 9; ++i) {
         Bind(wxEVT_MENU, [this, slot = i + 1](wxCommandEvent&) {
             settings_.state_slot = slot;
-            settings_.save(settings_file_);
+            applied_settings_.state_slot = slot;
+            mark_settings_dirty();
             sync_menu_checks();
             show_toast("Selected state slot " + std::to_string(slot));
         }, IdSlotBase + i);
@@ -978,6 +1188,8 @@ void MainFrame::create_menus() {
     Bind(wxEVT_MENU, [this](wxCommandEvent&) {
         const bool next_fs = !IsFullScreen();
         ShowFullScreen(next_fs, wxFULLSCREEN_NOBORDER | wxFULLSCREEN_NOCAPTION);
+        refresh_display_hz();
+        reset_frame_pacer();
         update_toolbar_visibility();
         sync_menu_checks();
     }, IdFullScreen);
@@ -1170,7 +1382,8 @@ void MainFrame::create_toolbar() {
     tool_bar_->AddTool(IdAddFolder, "Add Folder", ic(icons::Id::AddFolder), "Add ROM Library Directory");
     tool_bar_->AddTool(IdCloseToGallery, "Library", ic(icons::Id::Library), "Close Game and Return to Library (Ctrl+W)");
     tool_bar_->AddSeparator();
-    tool_bar_->AddCheckTool(IdPause, "Pause", ic(icons::Id::Pause), wxNullBitmap, "Pause / Resume Emulation (Esc)");
+    tool_bar_->AddCheckTool(IdPause, "Pause", ic(paused_ ? icons::Id::Play : icons::Id::Pause), wxNullBitmap, "Pause / Resume Emulation (Esc)");
+    cached_toolbar_pause_icon_ = paused_ ? 1 : 0;
     tool_bar_->AddTool(IdSoftReset, "Reset", ic(icons::Id::Reset), "Soft Reset Console (Ctrl+R)");
     tool_bar_->AddTool(IdSaveStateSlot, "Save", ic(icons::Id::SaveState), "Save State to Active Slot (Shift+F5)");
     tool_bar_->AddTool(IdLoadStateSlot, "Load", ic(icons::Id::LoadState), "Load State from Active Slot (F7)");
@@ -1196,6 +1409,7 @@ void MainFrame::rebuild_toolbar_icons() {
     set_ic(IdAddFolder, icons::Id::AddFolder);
     set_ic(IdCloseToGallery, icons::Id::Library);
     set_ic(IdPause, paused_ ? icons::Id::Play : icons::Id::Pause);
+    cached_toolbar_pause_icon_ = paused_ ? 1 : 0;
     set_ic(IdSoftReset, icons::Id::Reset);
     set_ic(IdSaveStateSlot, icons::Id::SaveState);
     set_ic(IdLoadStateSlot, icons::Id::LoadState);
@@ -1216,7 +1430,6 @@ void MainFrame::update_toolbar_visibility() {
     if (tool_bar_->IsShown() != visible) {
         tool_bar_->Show(visible);
         Layout();
-        SendSizeEvent();
     }
 }
 
@@ -1296,105 +1509,266 @@ void MainFrame::sync_port_devices_to_system() {
     }
 }
 
-void MainFrame::on_settings_changed(bool rescan_library) {
+void MainFrame::mark_settings_dirty() {
+    settings_dirty_ = true;
+    settings_save_deadline_ = Clock::now() + std::chrono::milliseconds(400);
+}
+
+void MainFrame::flush_settings_save() {
+    if (!settings_dirty_) return;
+    settings_dirty_ = false;
     settings_.save(settings_file_);
-    sync_port_devices_to_system();
-    apply_theme();
-    cover_loader_.set_online(settings_.online_covers);
-    if (GetStatusBar()) GetStatusBar()->Show(settings_.show_statusbar);
+}
+
+void MainFrame::update_high_res_timer() {
+#ifdef _WIN32
+    const bool want = (system_ != nullptr && !paused_ && !closing_);
+    if (want != high_res_timer_active_) {
+        if (want) timeBeginPeriod(1);
+        else timeEndPeriod(1);
+        high_res_timer_active_ = want;
+    }
+#endif
+}
+
+void MainFrame::refresh_display_hz() {
+    const int idx = wxDisplay::GetFromWindow(this);
+    if (idx != wxNOT_FOUND) {
+        wxDisplay disp(static_cast<unsigned>(idx));
+        if (disp.IsOk()) {
+            const int hz = disp.GetCurrentMode().GetRefresh();
+            if (hz >= 30 && hz <= 500) {
+                display_refresh_hz_ = hz;
+                return;
+            }
+        }
+    }
+    display_refresh_hz_ = 0;
+}
+
+void MainFrame::reset_frame_pacer() {
+    frame_accum_ = 0.0;
+    next_frame_deadline_ = Clock::now();
+    last_tick_ = next_frame_deadline_;
+    vsync_fast_swaps_ = 0;
+    vsync_driver_off_ = false;
+}
+
+void MainFrame::on_settings_changed(bool rescan_library, bool from_settings_window) {
+    mark_settings_dirty();
+
+    if (settings_.nes_port_device != applied_settings_.nes_port_device ||
+        settings_.famicom_expansion != applied_settings_.famicom_expansion ||
+        settings_.snes_port_device != applied_settings_.snes_port_device) {
+        sync_port_devices_to_system();
+    }
+
+    if (settings_.dmc_duplication != applied_settings_.dmc_duplication ||
+        settings_.oam_decay != applied_settings_.oam_decay ||
+        settings_.ppu_2000_glitch != applied_settings_.ppu_2000_glitch ||
+        settings_.ram_init_pattern != applied_settings_.ram_init_pattern) {
+        if (auto* nes_sys = dynamic_cast<nes::Nes*>(system_.get())) {
+            nes_sys->set_quirks({
+                .dmc_sample_duplication = settings_.dmc_duplication,
+                .oam_decay = settings_.oam_decay,
+                .ppu_2000_scroll_glitch = settings_.ppu_2000_glitch,
+                .ram_init = static_cast<nes::RamInitPattern>(std::clamp(settings_.ram_init_pattern, 0, 2)),
+            });
+        }
+    }
+
+    if (settings_.theme_mode != applied_settings_.theme_mode ||
+        settings_.custom_gtk_theme != applied_settings_.custom_gtk_theme) {
+        apply_theme();
+    } else if (settings_.toolbar_style != applied_settings_.toolbar_style) {
+        create_toolbar();
+    }
+
+    if (settings_.online_covers != applied_settings_.online_covers) {
+        cover_loader_.set_online(settings_.online_covers);
+    }
+
+    bool layout_needed = false;
+    if (auto* sb = GetStatusBar(); sb && sb->IsShown() != settings_.show_statusbar) {
+        sb->Show(settings_.show_statusbar);
+        layout_needed = true;
+    }
+
     update_toolbar_visibility();
-    gallery_panel_->set_view_mode(settings_.gallery_mode);
-    gallery_panel_->set_inspector_visible(settings_.show_rom_sidebar);
+
+    if (settings_.gallery_mode != applied_settings_.gallery_mode) {
+        gallery_panel_->set_view_mode(settings_.gallery_mode);
+    }
+    if (settings_.show_rom_sidebar != applied_settings_.show_rom_sidebar) {
+        gallery_panel_->set_inspector_visible(settings_.show_rom_sidebar);
+    }
     gallery_panel_->set_badge_options({
         settings_.grid_badge_console,
         settings_.grid_badge_region,
         settings_.grid_badge_mapper
     });
-    gallery_panel_->set_card_zoom(settings_.card_zoom);
+    if (settings_.card_zoom != applied_settings_.card_zoom) {
+        gallery_panel_->set_card_zoom(settings_.card_zoom);
+    }
+
     if (rescan_library) scan_library();
-    if (settings_win_ && settings_win_->IsShown()) settings_win_->refresh_from_settings();
+    if (!from_settings_window && settings_win_ && settings_win_->IsShown()) {
+        settings_win_->refresh_from_settings();
+    }
+
+    const bool video_changed =
+        settings_.aspect_mode != applied_settings_.aspect_mode ||
+        settings_.window_scale != applied_settings_.window_scale ||
+        settings_.integer_scale != applied_settings_.integer_scale ||
+        settings_.smooth_filter != applied_settings_.smooth_filter ||
+        settings_.overscan_v != applied_settings_.overscan_v ||
+        settings_.overscan_h != applied_settings_.overscan_h;
+    const bool layers_changed =
+        settings_.show_background != applied_settings_.show_background ||
+        settings_.show_sprites != applied_settings_.show_sprites;
+    const bool overlay_changed =
+        settings_.show_hud != applied_settings_.show_hud ||
+        settings_.input_overlay_mode != applied_settings_.input_overlay_mode ||
+        settings_.input_overlay_corner != applied_settings_.input_overlay_corner;
+    const bool audio_changed =
+        settings_.mute != applied_settings_.mute ||
+        settings_.volume != applied_settings_.volume ||
+        settings_.speed_percent != applied_settings_.speed_percent ||
+        settings_.nes_channel_mute != applied_settings_.nes_channel_mute ||
+        settings_.snes_channel_mute != applied_settings_.snes_channel_mute;
+
+    if (system_) {
+        if (layers_changed) {
+            system_->set_video_layers(settings_.show_background, settings_.show_sprites);
+        }
+        if (audio_changed) {
+            const bool turbo = is_key_down(settings_.hotkey_fast_forward);
+            const double active_speed = turbo ? settings_.turbo_percent : settings_.speed_percent;
+            audio_.control(settings_.mute ? 0.f : static_cast<float>(settings_.volume),
+                           static_cast<float>(active_speed / 100.0),
+                           system_->sample_rate());
+            system_->set_audio_mute(system_->is_snes() ? settings_.snes_channel_mute : settings_.nes_channel_mute);
+        }
+    }
+
+    if (settings_.speed_percent != applied_settings_.speed_percent ||
+        settings_.turbo_percent != applied_settings_.turbo_percent) {
+        reset_frame_pacer();
+    }
+
+    if (video_changed) frame_dirty_ = true;
+    applied_settings_ = settings_;
+
     sync_menu_checks();
-    frame_dirty_ = true;
-    gameplay_canvas_->Refresh(false);
-    SendSizeEvent();
+    if (layout_needed) Layout();
+    update_status_bar();
+
+    if (system_ && (video_changed || overlay_changed || layers_changed)) {
+        gameplay_canvas_->Refresh(false);
+    }
 }
 
 void MainFrame::sync_menu_checks() {
     if (!menu_bar_) return;
     const bool loaded = system_ != nullptr;
 
-    menu_bar_->Enable(IdCloseToGallery, loaded);
-    menu_bar_->Enable(IdSaveScreenshot, loaded);
-    menu_bar_->Enable(IdPause, loaded);
-    menu_bar_->Enable(IdSoftReset, loaded);
-    menu_bar_->Enable(IdHardPower, loaded);
-    menu_bar_->Enable(IdSaveStateSlot, loaded && !tas_playback_);
-    menu_bar_->Enable(IdLoadStateSlot, loaded && !tas_playback_);
-    menu_bar_->Enable(IdUndoState, loaded && state_undo_.has_value() && !tas_playback_);
-    menu_bar_->Enable(IdSaveStateFile, loaded);
-    menu_bar_->Enable(IdLoadStateFile, loaded && !tas_playback_);
-    menu_bar_->Enable(IdNextDiskSide, loaded && system_->is_fds());
-    menu_bar_->Enable(IdEjectInsertDisk, loaded && system_->is_fds());
-    menu_bar_->Enable(IdSetDipSwitches, loaded && system_->dip_count() > 0);
+    const auto set_en = [this](int id, bool en) {
+        if (auto* it = menu_bar_->FindItem(id); it && it->IsEnabled() != en) {
+            it->Enable(en);
+        }
+    };
+    const auto set_chk = [this](int id, bool chk) {
+        if (auto* it = menu_bar_->FindItem(id); it && it->IsChecked() != chk) {
+            it->Check(chk);
+        }
+    };
+    const auto set_radio = [this](int id) {
+        if (auto* it = menu_bar_->FindItem(id); it && !it->IsChecked()) {
+            it->Check(true);
+        }
+    };
 
-    menu_bar_->Check(IdPause, paused_);
-    menu_bar_->Check(IdModelAuto, settings_.nes_console_model == 0);
-    menu_bar_->Check(IdModelNes, settings_.nes_console_model == 1);
-    menu_bar_->Check(IdModelFamicom, settings_.nes_console_model == 2);
-    menu_bar_->Check(IdModelPal, settings_.nes_console_model == 3);
-    menu_bar_->Check(IdModelDendy, settings_.nes_console_model == 4);
-    menu_bar_->Check(IdPort1Base + std::clamp(settings_.nes_port_device[0], 0, 8), true);
-    menu_bar_->Check(IdPort2Base + std::clamp(settings_.nes_port_device[1], 0, 8), true);
-    menu_bar_->Check(IdFcExpBase + std::clamp(settings_.famicom_expansion, 0, 7), true);
-    menu_bar_->Check(IdSnesPort1Base + std::clamp(settings_.snes_port_device[0], 0, 3), true);
-    menu_bar_->Check(IdSnesPort2Base + std::clamp(settings_.snes_port_device[1], 0, 3), true);
-    menu_bar_->Check(IdToggleKeyboardPass, keyboard_passthrough_);
-    menu_bar_->Check(IdSpeed50, settings_.speed_percent == 50);
-    menu_bar_->Check(IdSpeed100, settings_.speed_percent == 100);
-    menu_bar_->Check(IdSpeed150, settings_.speed_percent == 150);
-    menu_bar_->Check(IdSpeed200, settings_.speed_percent == 200);
-    menu_bar_->Check(IdTurboRate1, settings_.turbo_fire_frames == 1);
-    menu_bar_->Check(IdTurboRate2, settings_.turbo_fire_frames == 2);
-    menu_bar_->Check(IdTurboRate3, settings_.turbo_fire_frames == 3);
-    menu_bar_->Check(IdTurboRate5, settings_.turbo_fire_frames >= 5);
+    set_en(IdCloseToGallery, loaded);
+    set_en(IdSaveScreenshot, loaded);
+    set_en(IdPause, loaded);
+    set_en(IdSoftReset, loaded);
+    set_en(IdHardPower, loaded);
+    set_en(IdSaveStateSlot, loaded && !tas_playback_);
+    set_en(IdLoadStateSlot, loaded && !tas_playback_);
+    set_en(IdUndoState, loaded && state_undo_.has_value() && !tas_playback_);
+    set_en(IdSaveStateFile, loaded);
+    set_en(IdLoadStateFile, loaded && !tas_playback_);
+    set_en(IdNextDiskSide, loaded && system_->is_fds());
+    set_en(IdEjectInsertDisk, loaded && system_->is_fds());
+    set_en(IdSetDipSwitches, loaded && system_->dip_count() > 0);
 
-    menu_bar_->Check(IdFullScreen, IsFullScreen());
-    menu_bar_->Check(IdAutoResumeToggle, settings_.auto_resume_state);
-    for (int a = 0; a < 4; ++a)
-        menu_bar_->Check(IdAspectBase + a, std::clamp(settings_.aspect_mode, 0, 3) == a);
-    for (int s = 0; s <= 6; ++s)
-        menu_bar_->Check(IdScaleBase + s, std::clamp(settings_.window_scale, 0, 6) == s);
-    menu_bar_->Check(IdQuickInteger, settings_.integer_scale);
-    menu_bar_->Check(IdQuickCrop, settings_.overscan_v > 0);
-    menu_bar_->Check(IdQuickSmooth, settings_.smooth_filter);
-    menu_bar_->Check(IdQuickBgLayer, settings_.show_background);
-    menu_bar_->Check(IdQuickSprLayer, settings_.show_sprites);
-    menu_bar_->Check(IdQuickHud, settings_.show_hud);
-    menu_bar_->Check(IdInputOverlayOff, settings_.input_overlay_mode == 0);
-    menu_bar_->Check(IdInputOverlayP1, settings_.input_overlay_mode == 1);
-    menu_bar_->Check(IdInputOverlayP1P2, settings_.input_overlay_mode == 2);
-    menu_bar_->Check(IdQuickMute, settings_.mute);
+    set_chk(IdPause, paused_);
+    switch (std::clamp(settings_.nes_console_model, 0, 4)) {
+    case 0: set_radio(IdModelAuto); break;
+    case 1: set_radio(IdModelNes); break;
+    case 2: set_radio(IdModelFamicom); break;
+    case 3: set_radio(IdModelPal); break;
+    case 4: set_radio(IdModelDendy); break;
+    }
+    set_radio(IdPort1Base + std::clamp(settings_.nes_port_device[0], 0, 8));
+    set_radio(IdPort2Base + std::clamp(settings_.nes_port_device[1], 0, 8));
+    set_radio(IdFcExpBase + std::clamp(settings_.famicom_expansion, 0, 7));
+    set_radio(IdSnesPort1Base + std::clamp(settings_.snes_port_device[0], 0, 3));
+    set_radio(IdSnesPort2Base + std::clamp(settings_.snes_port_device[1], 0, 3));
+    set_chk(IdToggleKeyboardPass, keyboard_passthrough_);
+
+    if (settings_.speed_percent == 50) set_radio(IdSpeed50);
+    else if (settings_.speed_percent == 100) set_radio(IdSpeed100);
+    else if (settings_.speed_percent == 150) set_radio(IdSpeed150);
+    else if (settings_.speed_percent == 200) set_radio(IdSpeed200);
+
+    if (settings_.turbo_fire_frames == 1) set_radio(IdTurboRate1);
+    else if (settings_.turbo_fire_frames == 2) set_radio(IdTurboRate2);
+    else if (settings_.turbo_fire_frames == 3) set_radio(IdTurboRate3);
+    else if (settings_.turbo_fire_frames >= 5) set_radio(IdTurboRate5);
+
+    set_chk(IdFullScreen, IsFullScreen());
+    set_chk(IdAutoResumeToggle, settings_.auto_resume_state);
+    set_radio(IdAspectBase + std::clamp(settings_.aspect_mode, 0, 3));
+    set_radio(IdScaleBase + std::clamp(settings_.window_scale, 0, 6));
+    set_chk(IdQuickInteger, settings_.integer_scale);
+    set_chk(IdQuickCrop, settings_.overscan_v > 0);
+    set_chk(IdQuickSmooth, settings_.smooth_filter);
+    set_chk(IdQuickBgLayer, settings_.show_background);
+    set_chk(IdQuickSprLayer, settings_.show_sprites);
+    set_chk(IdQuickHud, settings_.show_hud);
+
+    switch (std::clamp(settings_.input_overlay_mode, 0, 2)) {
+    case 0: set_radio(IdInputOverlayOff); break;
+    case 1: set_radio(IdInputOverlayP1); break;
+    case 2: set_radio(IdInputOverlayP1P2); break;
+    }
+
+    set_chk(IdQuickMute, settings_.mute);
     for (int c = 0; c < 5; ++c)
-        menu_bar_->Check(IdNesChBase + c, (settings_.nes_channel_mute & (1u << c)) == 0);
-    menu_bar_->Check(IdShowToolbar, settings_.show_toolbar);
-    menu_bar_->Check(IdHideToolbarInGame, settings_.hide_toolbar_in_game);
-    menu_bar_->Check(IdShowStatusBar, settings_.show_statusbar);
-    menu_bar_->Check(IdShowRomSidebar, settings_.show_rom_sidebar);
-    menu_bar_->Check(IdViewGrid, settings_.gallery_mode == GalleryViewMode::GridCards);
-    menu_bar_->Check(IdViewList, settings_.gallery_mode == GalleryViewMode::ListView);
-    menu_bar_->Check(IdThemeSystem, settings_.theme_mode == 0);
-    menu_bar_->Check(IdThemeLight, settings_.theme_mode == 1);
-    menu_bar_->Check(IdThemeDark, settings_.theme_mode == 2);
+        set_chk(IdNesChBase + c, (settings_.nes_channel_mute & (1u << c)) == 0);
+    set_chk(IdShowToolbar, settings_.show_toolbar);
+    set_chk(IdHideToolbarInGame, settings_.hide_toolbar_in_game);
+    set_chk(IdShowStatusBar, settings_.show_statusbar);
+    set_chk(IdShowRomSidebar, settings_.show_rom_sidebar);
+    set_radio(settings_.gallery_mode == GalleryViewMode::GridCards ? IdViewGrid : IdViewList);
+    if (settings_.theme_mode == 0) set_radio(IdThemeSystem);
+    else if (settings_.theme_mode == 1) set_radio(IdThemeLight);
+    else if (settings_.theme_mode == 2) set_radio(IdThemeDark);
 
     const int slot = std::clamp(settings_.state_slot, 1, 9);
-    menu_bar_->Check(IdSlotBase + slot - 1, true);
+    set_radio(IdSlotBase + slot - 1);
 
     if (tool_bar_) {
         tool_bar_->EnableTool(IdAddFolder, !loaded);
         tool_bar_->EnableTool(IdCloseToGallery, loaded);
         tool_bar_->EnableTool(IdPause, loaded);
         tool_bar_->ToggleTool(IdPause, loaded && paused_);
-        tool_bar_->SetToolNormalBitmap(IdPause, icons::toolbar_bitmap(paused_ ? icons::Id::Play : icons::Id::Pause));
+        const int want_pause_ic = paused_ ? 1 : 0;
+        if (cached_toolbar_pause_icon_ != want_pause_ic) {
+            cached_toolbar_pause_icon_ = want_pause_ic;
+            tool_bar_->SetToolNormalBitmap(IdPause, icons::toolbar_bitmap(paused_ ? icons::Id::Play : icons::Id::Pause));
+        }
         tool_bar_->EnableTool(IdSoftReset, loaded);
         tool_bar_->EnableTool(IdSaveStateSlot, loaded && !tas_playback_);
         tool_bar_->EnableTool(IdLoadStateSlot, loaded && !tas_playback_);
@@ -1431,6 +1805,29 @@ void MainFrame::scan_library() {
                 auto canon = fs::weakly_canonical(it->path(), st_ec);
                 if (st_ec) canon = it->path().lexically_normal();
                 if (seen.insert(canon).second) {
+                    const std::string key = path_utf8(canon);
+                    std::error_code fsz_ec, mt_ec;
+                    const auto fsz = it->file_size(fsz_ec);
+                    const auto mtime = it->last_write_time(mt_ec);
+                    if (!fsz_ec && !mt_ec) {
+                        if (auto cit = rom_scan_cache_.find(key);
+                            cit != rom_scan_cache_.end() && cit->second.file_size == fsz && cit->second.mtime == mtime) {
+                            LibraryGame g = cit->second.game;
+                            if (const auto* meta = registry_.find(g.rom_id)) {
+                                g.favorite = meta->favorite;
+                                g.play_seconds = meta->play_seconds;
+                                g.last_played = meta->last_played_epoch;
+                            } else {
+                                g.favorite = false;
+                                g.play_seconds = 0;
+                                g.last_played = 0;
+                            }
+                            list.push_back(std::move(g));
+                            it.increment(ec);
+                            continue;
+                        }
+                    }
+
                     const auto bytes = read_file_bytes(canon, max_rom_file_size);
                     if (!bytes.empty()) {
                         LibraryGame g;
@@ -1445,6 +1842,7 @@ void MainFrame::scan_library() {
                             : insp.is_fds ? "FDS Disk"
                             : insp.mapper_name.empty() ? "NES Cartridge"
                             : ("Mapper " + std::to_string(insp.mapper_id) + " (" + insp.mapper_name + ")");
+                        g.search_key = lower_str(g.title + " " + g.filename + " " + g.mapper_label);
 
                         if (insp.is_snes) {
                             g.console_tag = "SNES";
@@ -1499,6 +1897,9 @@ void MainFrame::scan_library() {
                                        low_fn.find("(world") != std::string::npos) {
                                 g.region_tag = "NTSC";
                             }
+                        }
+                        if (!fsz_ec && !mt_ec) {
+                            rom_scan_cache_[key] = CachedRomScan{fsz, mtime, g};
                         }
                         if (const auto* meta = registry_.find(g.rom_id)) {
                             g.favorite = meta->favorite;
@@ -1648,21 +2049,24 @@ bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_
     std::erase(settings_.recent, canon);
     settings_.recent.insert(settings_.recent.begin(), canon);
     if (settings_.recent.size() > 12) settings_.recent.resize(12);
-    settings_.save(settings_file_);
+    applied_settings_.recent = settings_.recent;
+    mark_settings_dirty();
     rebuild_recent_menu();
 
     paused_ = false;
-    frame_accum_ = 0;
     fps_frame_counter_ = 0;
     fps_window_sec_ = 0;
     measured_fps_ = 0;
-    keys_down_.clear();
+    clear_keys();
     audio_.flush();
 
     apply_active_cheats();
     cpu_debug_win_->reset_for_new_rom();
     update_framebuffer_bitmap();
     switch_to_gameplay_view(true);
+    refresh_display_hz();
+    reset_frame_pacer();
+    update_high_res_timer();
     update_timer_interval();
     update_window_title();
     sync_menu_checks();
@@ -1679,8 +2083,8 @@ bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_
 
     if (settings_.auto_resume_state && !tas_playback_) {
         const auto auto_file = config_home_ / "states" / (effective_rom_id_ + ".auto.nsp");
-        std::error_code ec;
-        if (fs::is_regular_file(auto_file, ec)) {
+        std::error_code auto_ec;
+        if (fs::is_regular_file(auto_file, auto_ec)) {
             const auto st_bytes = read_file_bytes(auto_file, 16 * 1024 * 1024);
             std::string serr;
             if (!st_bytes.empty() && system_->load_state(st_bytes, serr)) {
@@ -1717,15 +2121,16 @@ void MainFrame::close_to_gallery() {
     active_rom_bytes_.clear();
     current_rom_path_.clear();
     current_title_.clear();
-    screen_bmp_ = wxBitmap();
+    canvas_backbuffer_ = wxBitmap();
     scaler_.clear();
     frame_dirty_ = true;
     paused_ = false;
     frame_accum_ = 0;
     audio_.flush();
 
-    scan_library();
+    gallery_panel_->sync_registry(registry_);
     switch_to_gameplay_view(false);
+    update_high_res_timer();
     update_timer_interval();
     update_window_title();
     sync_menu_checks();
@@ -1800,12 +2205,18 @@ void MainFrame::apply_launch_post_actions(const DesktopLaunchRequest& req) {
 
 void MainFrame::set_paused(bool p) {
     paused_ = p;
-    frame_accum_ = 0;
     fps_frame_counter_ = 0;
     fps_window_sec_ = 0;
     measured_fps_ = 0;
     audio_.flush();
-    if (!paused_) cpu_debug_win_->notify_resumed();
+    if (!paused_) {
+        refresh_display_hz();
+        reset_frame_pacer();
+        cpu_debug_win_->notify_resumed();
+    } else {
+        frame_accum_ = 0;
+    }
+    update_high_res_timer();
     update_timer_interval();
     sync_menu_checks();
     update_status_bar();
@@ -1824,7 +2235,7 @@ void MainFrame::reset_or_power(bool hard) {
     }
     if (hard) system_->power();
     else system_->reset();
-    frame_accum_ = 0;
+    reset_frame_pacer();
     audio_.flush();
     update_framebuffer_bitmap();
     gameplay_canvas_->Refresh(false);
@@ -1872,7 +2283,7 @@ void MainFrame::load_state_slot(int slot) {
         return;
     }
     state_undo_ = StateUndoSnapshot{{}, std::move(prev), {}, false, false};
-    frame_accum_ = 0;
+    reset_frame_pacer();
     audio_.flush();
     update_framebuffer_bitmap();
     gameplay_canvas_->Refresh(false);
@@ -1918,7 +2329,7 @@ bool MainFrame::load_state_from_file(const fs::path& file) {
         report_error(bytes.empty() ? wxString("Unreadable state file") : wx_utf8(err));
         return false;
     }
-    frame_accum_ = 0;
+    reset_frame_pacer();
     audio_.flush();
     update_framebuffer_bitmap();
     gameplay_canvas_->Refresh(false);
@@ -1960,7 +2371,9 @@ bool MainFrame::start_tas_movie(const fs::path& movie_file) {
     tas_playback_ = std::make_unique<tas::Playback>(std::move(*pb));
     current_tas_path_ = movie_file;
     paused_ = false;
-    frame_accum_ = 0;
+    refresh_display_hz();
+    reset_frame_pacer();
+    update_high_res_timer();
     audio_.flush();
     sync_menu_checks();
     if (tas_win_ && tas_win_->IsShown()) tas_win_->refresh_view();
@@ -2143,7 +2556,21 @@ void MainFrame::dispatch_peripheral_key(int key, bool down) {
 void MainFrame::handle_key(int key, bool down) {
     key = normalize_wx_key(key);
     if (key == WXK_NONE) return;
-    keys_down_[key] = down;
+    if (key >= 0 && static_cast<std::size_t>(key) < keys_down_fast_.size()) {
+        keys_down_fast_[static_cast<std::size_t>(key)] = down;
+    } else {
+        keys_down_ext_[key] = down;
+    }
+
+    if (system_ && paused_ && settings_.input_overlay_mode > 0 && !tas_playback_) {
+        const auto m0 = compute_input_mask(0);
+        const auto m1 = compute_input_mask(1);
+        if (m0 != active_pad_mask_[0] || m1 != active_pad_mask_[1]) {
+            active_pad_mask_[0] = m0;
+            active_pad_mask_[1] = m1;
+            gameplay_canvas_->Refresh(false);
+        }
+    }
 
     if (down && key == settings_.pointer_keys[4] && key > 0) {
         keyboard_passthrough_ = !keyboard_passthrough_;
@@ -2236,31 +2663,73 @@ void MainFrame::handle_tablet_mouse(const wxPoint& pt, const wxSize& view_size, 
 }
 
 void MainFrame::clear_keys() {
-    keys_down_.clear();
+    keys_down_fast_.fill(false);
+    keys_down_ext_.clear();
 }
 
 bool MainFrame::is_key_down(int key) const {
     if (key <= 0) return false;
-    const auto it = keys_down_.find(normalize_wx_key(key));
-    return it != keys_down_.end() && it->second;
+    const int nk = normalize_wx_key(key);
+    if (nk >= 0 && static_cast<std::size_t>(nk) < keys_down_fast_.size()) {
+        return keys_down_fast_[static_cast<std::size_t>(nk)];
+    }
+    const auto it = keys_down_ext_.find(nk);
+    return it != keys_down_ext_.end() && it->second;
 }
 
 std::uint16_t MainFrame::poll_joystick_mask(bool snes) const {
-#if wxUSE_JOYSTICK
-    if (!settings_.enable_joystick || !joystick_ || !joystick_->IsOk()) return 0;
-    std::uint16_t mask = 0;
-    const unsigned btns = static_cast<unsigned>(joystick_->GetButtonState());
-    const auto pos = joystick_->GetPosition();
-    const int xmin = joystick_->GetXMin(), xmax = joystick_->GetXMax();
-    const int ymin = joystick_->GetYMin(), ymax = joystick_->GetYMax();
-    const int xmid = (xmin + xmax) / 2, ymid = (ymin + ymax) / 2;
-    const int xdead = std::max(1, (xmax - xmin) / 4);
-    const int ydead = std::max(1, (ymax - ymin) / 4);
+    if (!settings_.enable_joystick) return 0;
+    unsigned btns = 0;
+    int pos_x = 0;
+    int pos_y = 0;
+#if defined(_WIN32)
+    const auto now = Clock::now();
+    if (now < joy_retry_after_) return 0;
 
-    if (pos.x < xmid - xdead) mask |= (1u << 6); // Left
-    if (pos.x > xmid + xdead) mask |= (1u << 7); // Right
-    if (pos.y < ymid - ydead) mask |= (1u << 4); // Up
-    if (pos.y > ymid + ydead) mask |= (1u << 5); // Down
+    if (!joy_caps_ready_) {
+        JOYCAPSW jc{};
+        if (joyGetDevCapsW(JOYSTICKID1, &jc, sizeof(jc)) != JOYERR_NOERROR) {
+            joy_retry_after_ = now + std::chrono::milliseconds(1500);
+            return 0;
+        }
+        const_cast<MainFrame*>(this)->joy_xmin_ = static_cast<int>(jc.wXmin);
+        const_cast<MainFrame*>(this)->joy_xmax_ = static_cast<int>(jc.wXmax);
+        const_cast<MainFrame*>(this)->joy_ymin_ = static_cast<int>(jc.wYmin);
+        const_cast<MainFrame*>(this)->joy_ymax_ = static_cast<int>(jc.wYmax);
+        joy_caps_ready_ = true;
+    }
+
+    JOYINFOEX ji{};
+    ji.dwSize = sizeof(ji);
+    ji.dwFlags = JOY_RETURNX | JOY_RETURNY | JOY_RETURNBUTTONS;
+    if (joyGetPosEx(JOYSTICKID1, &ji) != JOYERR_NOERROR) {
+        joy_caps_ready_ = false;
+        joy_retry_after_ = now + std::chrono::milliseconds(1500);
+        return 0;
+    }
+    btns = static_cast<unsigned>(ji.dwButtons);
+    pos_x = static_cast<int>(ji.dwXpos);
+    pos_y = static_cast<int>(ji.dwYpos);
+#elif wxUSE_JOYSTICK
+    if (!joystick_ || !joy_caps_ready_) return 0;
+    btns = static_cast<unsigned>(joystick_->GetButtonState());
+    const auto pos = joystick_->GetPosition();
+    pos_x = pos.x;
+    pos_y = pos.y;
+#else
+    (void)snes;
+    return 0;
+#endif
+
+    const int xmid = (joy_xmin_ + joy_xmax_) / 2, ymid = (joy_ymin_ + joy_ymax_) / 2;
+    const int xdead = std::max(1, (joy_xmax_ - joy_xmin_) / 4);
+    const int ydead = std::max(1, (joy_ymax_ - joy_ymin_) / 4);
+
+    std::uint16_t mask = 0;
+    if (pos_x < xmid - xdead) mask |= (1u << 6); // Left
+    if (pos_x > xmid + xdead) mask |= (1u << 7); // Right
+    if (pos_y < ymid - ydead) mask |= (1u << 4); // Up
+    if (pos_y > ymid + ydead) mask |= (1u << 5); // Down
 
     if (!snes) {
         if (btns & 0x01u) mask |= (1u << 0); // A
@@ -2278,10 +2747,6 @@ std::uint16_t MainFrame::poll_joystick_mask(bool snes) const {
         if (btns & 0x20u) mask |= (1u << 11); // R
     }
     return mask;
-#else
-    (void)snes;
-    return 0;
-#endif
 }
 
 std::uint16_t MainFrame::compute_input_mask(unsigned port) const {
@@ -2331,84 +2796,52 @@ std::uint16_t MainFrame::compute_input_mask(unsigned port) const {
     return mask;
 }
 
-void MainFrame::step_emulation_slice(double elapsed) {
-    if (!system_ || paused_) return;
-
-    const bool turbo = is_key_down(settings_.hotkey_fast_forward);
-    const double active_speed = turbo ? settings_.turbo_percent : settings_.speed_percent;
-
-    audio_.control(settings_.mute ? 0.f : static_cast<float>(settings_.volume),
-                   static_cast<float>(active_speed / 100.0),
-                   system_->sample_rate());
-    system_->set_audio_mute(system_->is_snes() ? settings_.snes_channel_mute : settings_.nes_channel_mute);
-    system_->set_video_layers(settings_.show_background, settings_.show_sprites);
-
+bool MainFrame::step_single_frame(const InstructionHook& hook) {
+    const auto t0 = Clock::now();
+    ++turbo_tick_;
     if (!tas_playback_) {
         active_pad_mask_[0] = compute_input_mask(0);
         active_pad_mask_[1] = compute_input_mask(1);
         system_->set_input(0, active_pad_mask_[0]);
         system_->set_input(1, active_pad_mask_[1]);
-        std::uint8_t arcade = 0;
-        if (is_key_down('5')) arcade |= ArcadeCoin1;
-        if (is_key_down('6')) arcade |= ArcadeCoin2;
-        if (is_key_down('7')) arcade |= ArcadeService;
-        system_->set_arcade_input(arcade);
-        if (auto* nes_sys = dynamic_cast<nes::Nes*>(system_.get())) {
-            nes_sys->set_input(2, compute_input_mask(2));
-            nes_sys->set_input(3, compute_input_mask(3));
-            nes_sys->controllers().set_famicom_mic(!keyboard_passthrough_ && is_key_down(settings_.famicom_mic_key));
-            std::uint16_t ft_mask = 0;
-            for (std::size_t i = 0; i < 12; ++i) {
-                if (is_key_down(settings_.powerpad_keys[i])) ft_mask |= static_cast<std::uint16_t>(1u << i);
-            }
-            nes_sys->controllers().set_family_trainer_buttons(ft_mask);
-        }
-    } else if (tas_playback_->position() > 0 && tas_playback_->position() <= tas_playback_->movie().frame_count()) {
-        const auto btns = tas_playback_->movie().frame_buttons(tas_playback_->position() - 1);
-        active_pad_mask_[0] = btns[0];
-        active_pad_mask_[1] = btns[1];
     }
+    const auto prev_f = system_->debug_state().frames;
+    if (tas_playback_) {
+        if (tas_playback_->finished()) {
+            set_paused(true);
+            return false;
+        }
+        tas_playback_->run_frame(hook);
+        if (tas_playback_->position() > 0 && tas_playback_->position() <= tas_playback_->movie().frame_count()) {
+            const auto btns = tas_playback_->movie().frame_buttons(tas_playback_->position() - 1);
+            active_pad_mask_[0] = btns[0];
+            active_pad_mask_[1] = btns[1];
+        }
+    } else {
+        system_->run_frame(hook);
+    }
+    last_frame_ms_ = static_cast<float>(std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+    if (system_->debug_state().frames != prev_f) ++fps_frame_counter_;
+    if (!paused_) audio_.push(system_->audio_samples(), system_->sample_channels());
+    else audio_.flush();
+    return true;
+}
 
-    frame_accum_ += std::min(elapsed, 0.05) * system_->frame_rate() * (active_speed / 100.0);
-    auto hook = cpu_debug_win_->instruction_hook(paused_);
-    unsigned ran = 0;
-    while (frame_accum_ >= 1.0 && !paused_ && ran < 4) {
-        const auto t0 = Clock::now();
-        if (!tas_playback_) {
-            active_pad_mask_[0] = compute_input_mask(0);
-            active_pad_mask_[1] = compute_input_mask(1);
-            system_->set_input(0, active_pad_mask_[0]);
-            system_->set_input(1, active_pad_mask_[1]);
-        }
-        ++turbo_tick_;
-        const auto prev_f = system_->debug_state().frames;
-        if (tas_playback_) {
-            if (tas_playback_->finished()) {
-                set_paused(true);
-                break;
-            }
-            tas_playback_->run_frame(hook);
-        } else {
-            system_->run_frame(hook);
-        }
-        last_frame_ms_ = static_cast<float>(std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
-        if (system_->debug_state().frames != prev_f) ++fps_frame_counter_;
-        if (!paused_) audio_.push(system_->audio_samples(), system_->sample_channels());
-        else audio_.flush();
-        frame_accum_ -= 1.0;
-        ++ran;
+void MainFrame::present_active_frame(bool vsync) {
+    update_framebuffer_bitmap();
+#if wxUSE_GLCANVAS
+    if (gl_canvas_ && gl_canvas_->can_render_gl()) {
+        if (gl_canvas_->present_direct(vsync)) return;
     }
-    if (paused_) {
-        frame_accum_ = 0;
-        update_timer_interval();
-        sync_menu_checks();
-        cpu_debug_win_->refresh_view();
-    }
-    if (ran > 0) {
-        update_framebuffer_bitmap();
-        gameplay_canvas_->Refresh(false);
-        gameplay_canvas_->Update();
-    }
+#else
+    (void)vsync;
+#endif
+    gameplay_canvas_->Refresh(false);
+    gameplay_canvas_->Update();
+}
+
+void MainFrame::step_emulation_slice(double elapsed) {
+    if (!system_ || paused_) return;
 
     fps_window_sec_ += elapsed;
     if (fps_window_sec_ >= 0.4) {
@@ -2432,27 +2865,263 @@ void MainFrame::step_emulation_slice(double elapsed) {
 
 void MainFrame::on_idle(wxIdleEvent& ev) {
     if (!system_ || paused_ || closing_) return;
-    const auto now = Clock::now();
-    const double elapsed = std::chrono::duration<double>(now - last_tick_).count();
-    last_tick_ = now;
-    step_emulation_slice(elapsed);
-    if (frame_accum_ < 0.85) {
-        std::this_thread::sleep_for(std::chrono::microseconds(900));
+
+    const bool turbo = is_key_down(settings_.hotkey_fast_forward);
+    const double active_speed = turbo ? settings_.turbo_percent : settings_.speed_percent;
+    const double native_fps = std::max(1.0, system_->frame_rate());
+
+    const auto prepare_per_frame_io = [&](double pace_scale) {
+        audio_.control(settings_.mute ? 0.f : static_cast<float>(settings_.volume),
+                       static_cast<float>(pace_scale),
+                       system_->sample_rate());
+        system_->set_audio_mute(system_->is_snes() ? settings_.snes_channel_mute : settings_.nes_channel_mute);
+        system_->set_video_layers(settings_.show_background, settings_.show_sprites);
+
+        if (!tas_playback_) {
+            std::uint8_t arcade = 0;
+            if (is_key_down('5')) arcade |= ArcadeCoin1;
+            if (is_key_down('6')) arcade |= ArcadeCoin2;
+            if (is_key_down('7')) arcade |= ArcadeService;
+            system_->set_arcade_input(arcade);
+            if (auto* nes_sys = dynamic_cast<nes::Nes*>(system_.get())) {
+                nes_sys->set_input(2, compute_input_mask(2));
+                nes_sys->set_input(3, compute_input_mask(3));
+                nes_sys->controllers().set_famicom_mic(!keyboard_passthrough_ && is_key_down(settings_.famicom_mic_key));
+                std::uint16_t ft_mask = 0;
+                for (std::size_t i = 0; i < 12; ++i) {
+                    if (is_key_down(settings_.powerpad_keys[i])) ft_mask |= static_cast<std::uint16_t>(1u << i);
+                }
+                nes_sys->controllers().set_family_trainer_buttons(ft_mask);
+            }
+        }
+    };
+
+    const auto finish_if_breakpoint_paused = [&]() {
+        if (paused_) {
+            frame_accum_ = 0;
+            update_high_res_timer();
+            update_timer_interval();
+            sync_menu_checks();
+            cpu_debug_win_->refresh_view();
+        }
+    };
+
+#if wxUSE_GLCANVAS
+    const bool can_vsync_lock =
+        gl_canvas_ != nullptr &&
+        gl_canvas_->can_render_gl() &&
+        !vsync_driver_off_ &&
+        !turbo &&
+        settings_.speed_percent == 100 &&
+        display_refresh_hz_ > 0 &&
+        std::abs(static_cast<double>(display_refresh_hz_) - native_fps) <= 2.5;
+
+    if (can_vsync_lock) {
+        const auto t_start = Clock::now();
+        prepare_per_frame_io(static_cast<double>(display_refresh_hz_) / native_fps);
+        auto hook = cpu_debug_win_->instruction_hook(paused_);
+        const bool stepped = step_single_frame(hook);
+        finish_if_breakpoint_paused();
+        if (stepped) {
+            present_active_frame(true);
+        }
+        const auto t_end = Clock::now();
+        const double total_ms = std::chrono::duration<double, std::milli>(t_end - t_start).count();
+        if (stepped && !paused_ && total_ms < 4.5) {
+            if (++vsync_fast_swaps_ >= 4) {
+                vsync_driver_off_ = true;
+                next_frame_deadline_ = t_end;
+            }
+        } else {
+            vsync_fast_swaps_ = 0;
+        }
+        const double slice_sec = std::chrono::duration<double>(t_end - last_tick_).count();
+        last_tick_ = t_end;
+        step_emulation_slice(slice_sec);
+        if (system_ && !paused_ && !closing_) ev.RequestMore(true);
+        return;
     }
-    ev.RequestMore(true);
+#endif
+
+    const double eff_fps = std::max(1.0, native_fps * (active_speed / 100.0));
+    const auto frame_period = std::chrono::duration_cast<Clock::duration>(
+        std::chrono::duration<double>(1.0 / eff_fps));
+
+    auto now = Clock::now();
+    if (now < next_frame_deadline_) {
+        const auto rem_us = std::chrono::duration_cast<std::chrono::microseconds>(
+            next_frame_deadline_ - now).count();
+#ifdef _WIN32
+        if (rem_us > 2200) {
+            const DWORD wait_ms = static_cast<DWORD>(std::min<long long>((rem_us - 1800) / 1000, 8));
+            if (wait_ms > 0) {
+                if (MsgWaitForMultipleObjects(0, nullptr, FALSE, wait_ms, QS_ALLINPUT) == WAIT_OBJECT_0) {
+                    ev.RequestMore(true);
+                    return;
+                }
+            }
+        }
+        unsigned spin = 0;
+        while ((now = Clock::now()) < next_frame_deadline_) {
+            YieldProcessor();
+            if ((++spin & 63u) == 0) {
+                MSG msg;
+                if (PeekMessageW(&msg, nullptr, 0, 0, PM_NOREMOVE)) {
+                    ev.RequestMore(true);
+                    return;
+                }
+            }
+        }
+#else
+        if (rem_us > 2000) {
+            std::this_thread::sleep_for(std::chrono::microseconds(std::min<long long>(rem_us - 1200, 4000)));
+        }
+        unsigned spin = 0;
+        while ((now = Clock::now()) < next_frame_deadline_) {
+            if ((++spin & 255u) == 0) std::this_thread::yield();
+        }
+#endif
+    }
+
+    if (now - next_frame_deadline_ > std::chrono::milliseconds(50)) {
+        next_frame_deadline_ = now;
+    }
+
+    prepare_per_frame_io(active_speed / 100.0);
+    auto hook = cpu_debug_win_->instruction_hook(paused_);
+    const unsigned max_steps = turbo ? 4u : 1u;
+    unsigned ran = 0;
+    while (now >= next_frame_deadline_ && !paused_ && ran < max_steps) {
+        if (!step_single_frame(hook)) break;
+        next_frame_deadline_ += frame_period;
+        ++ran;
+        now = Clock::now();
+    }
+    if (!turbo && now - next_frame_deadline_ > frame_period * 2) {
+        next_frame_deadline_ = now + frame_period;
+    }
+    finish_if_breakpoint_paused();
+    if (ran > 0) {
+        present_active_frame(!turbo);
+    }
+
+    const auto after = Clock::now();
+    const double slice_sec = std::chrono::duration<double>(after - last_tick_).count();
+    last_tick_ = after;
+    step_emulation_slice(slice_sec);
+    if (system_ && !paused_ && !closing_) ev.RequestMore(true);
 }
 
 void MainFrame::on_timer(wxTimerEvent&) {
-    gallery_panel_->poll_covers();
+    const auto now = Clock::now();
+
+    if (settings_dirty_ && now >= settings_save_deadline_) {
+        flush_settings_save();
+    }
+
+    if (!system_ || gallery_panel_->has_pending_cover_requests()) {
+        gallery_panel_->poll_covers();
+    }
+
+    bool status_dirty = false;
+    if (toast_was_visible_ && now >= toast_until_) {
+        toast_was_visible_ = false;
+        toast_text_.clear();
+        toast_bmp_ = wxBitmap();
+        toast_rgba_.clear();
+        toast_w_ = toast_h_ = 0;
+        status_dirty = true;
+        if (system_ && paused_) gameplay_canvas_->Refresh(false);
+    }
+
+    if (update_check_) {
+        if (const auto& up = update_check_->latest(); up && *up != last_seen_update_) {
+            last_seen_update_ = *up;
+            status_dirty = true;
+        }
+    }
+
     if (!system_ || paused_) {
-        last_tick_ = Clock::now();
-        update_status_bar();
+        last_tick_ = now;
+        if (status_dirty) update_status_bar();
         return;
     }
+    if (system_ && !paused_) {
+        const int prev_hz = display_refresh_hz_;
+        refresh_display_hz();
+        if (display_refresh_hz_ != prev_hz) reset_frame_pacer();
+    }
+    if (status_dirty) update_status_bar();
 }
 
 void MainFrame::update_framebuffer_bitmap() {
     frame_dirty_ = true;
+}
+
+void MainFrame::build_gl_scene(gl::SceneParams& sc, const wxSize& logical_size, const wxSize& physical_size) {
+    sc.logical_w = logical_size.x;
+    sc.logical_h = logical_size.y;
+    sc.physical_w = physical_size.x;
+    sc.physical_h = physical_size.y;
+    if (!system_) return;
+
+    sc.framebuffer = system_->framebuffer();
+    sc.fb_width = system_->width();
+    sc.fb_height = system_->height();
+    sc.fb_dirty = frame_dirty_;
+    sc.is_snes = system_->is_snes();
+    sc.crop_h = std::clamp(settings_.overscan_h, 0, 16);
+    sc.crop_v = std::clamp(settings_.overscan_v, 0, 16);
+    sc.aspect_mode = settings_.aspect_mode;
+    sc.window_scale = settings_.window_scale;
+    sc.integer_scale = settings_.integer_scale;
+    sc.smooth_filter = settings_.smooth_filter;
+
+    sc.show_hud = settings_.show_hud;
+    if (sc.show_hud) {
+        const auto d = system_->debug_state();
+        const char* model_label = system_->is_snes() ? "SNES"
+            : system_->console_model() == ConsoleModel::Famicom ? "Famicom"
+            : system_->console_model() == ConsoleModel::NES_PAL ? "NES PAL"
+            : system_->console_model() == ConsoleModel::Dendy ? "Dendy" : "NES";
+        std::snprintf(hud_line0_.data(), hud_line0_.size(), "%s | %.1f FPS (%.2f ms) | Buf %.0f%%",
+                      model_label, measured_fps_, last_frame_ms_, audio_.fill() * 100.f);
+        if (system_->is_snes()) {
+            std::snprintf(hud_line1_.data(), hud_line1_.size(), "PC:$%06X A:%04X X:%04X Y:%04X", d.pc, d.a, d.x, d.y);
+        } else {
+            std::snprintf(hud_line1_.data(), hud_line1_.size(), "PC:$%04X A:%02X X:%02X Y:%02X SP:%02X", d.pc, d.a, d.x, d.y, d.sp);
+        }
+        std::snprintf(hud_line2_.data(), hud_line2_.size(), "SL:%3d Dot:%3d Frame:%llu",
+                      d.scanline, d.dot, static_cast<unsigned long long>(d.frames));
+        sc.hud_line0 = hud_line0_.data();
+        sc.hud_line1 = hud_line1_.data();
+        sc.hud_line2 = hud_line2_.data();
+    }
+
+    sc.input_overlay_mode = settings_.input_overlay_mode;
+    sc.input_overlay_corner = settings_.input_overlay_corner;
+    sc.pad_mask = active_pad_mask_;
+
+    sc.show_toast = !toast_rgba_.empty() && Clock::now() < toast_until_;
+    if (sc.show_toast) {
+        sc.toast_rgba = toast_rgba_;
+        sc.toast_w = toast_w_;
+        sc.toast_h = toast_h_;
+        sc.toast_seq = toast_seq_;
+    }
+}
+
+void MainFrame::present_gameplay(wxDC& window_dc, const wxSize& size) {
+    if (size.x <= 0 || size.y <= 0) return;
+    if (!canvas_backbuffer_.IsOk() ||
+        canvas_backbuffer_.GetWidth() != size.x ||
+        canvas_backbuffer_.GetHeight() != size.y) {
+        canvas_backbuffer_ = wxBitmap(size.x, size.y, 24);
+    }
+    wxMemoryDC mem_dc(canvas_backbuffer_);
+    draw_gameplay(mem_dc, size);
+    window_dc.Blit(0, 0, size.x, size.y, &mem_dc, 0, 0);
+    mem_dc.SelectObject(wxNullBitmap);
 }
 
 void MainFrame::draw_gameplay(wxDC& dc, const wxSize& size) {
@@ -2498,7 +3167,9 @@ void MainFrame::draw_gameplay(wxDC& dc, const wxSize& size) {
 
     if (pixels.size() >= static_cast<std::size_t>(full_w) * full_h * 4u) {
         if (frame_dirty_ || scaler_.cached_dst_w != draw_w || scaler_.cached_dst_h != draw_h ||
-            scaler_.cached_src_w != src_w || scaler_.cached_src_x0 != crop_h) {
+            scaler_.cached_src_w != src_w || scaler_.cached_src_h != src_h ||
+            scaler_.cached_src_x0 != crop_h || scaler_.cached_src_y0 != crop_v ||
+            scaler_.cached_smooth != settings_.smooth_filter) {
             if (settings_.smooth_filter) {
                 scaler_.blit_bilinear(pixels, full_w, crop_h, src_w, crop_v, src_h, draw_w, draw_h);
             } else {
@@ -2513,40 +3184,51 @@ void MainFrame::draw_gameplay(wxDC& dc, const wxSize& size) {
 
     if (settings_.show_hud) {
         const auto d = system_->debug_state();
-        dc.SetBrush(wxBrush(wxColour(0, 0, 0)));
-        dc.SetPen(wxPen(wxColour(90, 90, 90)));
-        dc.DrawRectangle(10, 10, 310, 68);
-        wxFont hf(wxFontInfo(9).Family(wxFONTFAMILY_TELETYPE));
-        dc.SetFont(hf);
-        dc.SetTextForeground(*wxWHITE);
         const char* model_label = system_->is_snes() ? "SNES"
             : system_->console_model() == ConsoleModel::Famicom ? "Famicom"
             : system_->console_model() == ConsoleModel::NES_PAL ? "NES PAL"
             : system_->console_model() == ConsoleModel::Dendy ? "Dendy" : "NES";
-        dc.DrawText(wxString::Format("%s | %.1f FPS (%.2f ms) | Buf %.0f%%",
-            model_label, measured_fps_, last_frame_ms_, audio_.fill() * 100.f), 16, 15);
-        dc.DrawText(wxString::Format(system_->is_snes()
-            ? "PC:$%06X A:%04X X:%04X Y:%04X"
-            : "PC:$%04X A:%02X X:%02X Y:%02X SP:%02X",
-            d.pc, d.a, d.x, d.y, d.sp), 16, 35);
-        dc.DrawText(wxString::Format("SL:%3d Dot:%3d Frame:%llu",
-            d.scanline, d.dot, static_cast<unsigned long long>(d.frames)), 16, 54);
+
+        std::array<char, 96> l0{};
+        std::array<char, 96> l1{};
+        std::array<char, 96> l2{};
+        std::snprintf(l0.data(), l0.size(), "%s | %.1f FPS (%.2f ms) | Buf %.0f%%",
+                      model_label, measured_fps_, last_frame_ms_, audio_.fill() * 100.f);
+        if (system_->is_snes()) {
+            std::snprintf(l1.data(), l1.size(), "PC:$%06X A:%04X X:%04X Y:%04X", d.pc, d.a, d.x, d.y);
+        } else {
+            std::snprintf(l1.data(), l1.size(), "PC:$%04X A:%02X X:%02X Y:%02X SP:%02X", d.pc, d.a, d.x, d.y, d.sp);
+        }
+        std::snprintf(l2.data(), l2.size(), "SL:%3d Dot:%3d Frame:%llu",
+                      d.scanline, d.dot, static_cast<unsigned long long>(d.frames));
+
+        if (!hud_bmp_.IsOk() || l0 != hud_line0_ || l1 != hud_line1_ || l2 != hud_line2_) {
+            hud_line0_ = l0;
+            hud_line1_ = l1;
+            hud_line2_ = l2;
+            if (!hud_bmp_.IsOk()) hud_bmp_ = wxBitmap(310, 68, 24);
+            if (!hud_font_.IsOk()) hud_font_ = wxFont(wxFontInfo(9).Family(wxFONTFAMILY_TELETYPE));
+
+            wxMemoryDC hdc(hud_bmp_);
+            hdc.SetBrush(wxBrush(wxColour(0, 0, 0)));
+            hdc.SetPen(wxPen(wxColour(90, 90, 90)));
+            hdc.DrawRectangle(0, 0, 310, 68);
+            hdc.SetFont(hud_font_);
+            hdc.SetTextForeground(*wxWHITE);
+            hdc.DrawText(wxString::FromAscii(hud_line0_.data()), 6, 5);
+            hdc.DrawText(wxString::FromAscii(hud_line1_.data()), 6, 25);
+            hdc.DrawText(wxString::FromAscii(hud_line2_.data()), 6, 44);
+            hdc.SelectObject(wxNullBitmap);
+        }
+        dc.DrawBitmap(hud_bmp_, 10, 10, false);
     }
 
     if (settings_.input_overlay_mode > 0) {
         draw_controller_overlay(dc, size);
     }
 
-    if (Clock::now() < toast_until_ && !toast_text_.empty()) {
-        const auto str = wx_utf8(toast_text_);
-        dc.SetFont(GetFont());
-        const auto ext = dc.GetTextExtent(str);
-        const wxRect box(12, size.y - ext.y - 24, ext.x + 20, ext.y + 12);
-        dc.SetBrush(wxBrush(wxColour(20, 20, 20)));
-        dc.SetPen(wxPen(wxColour(110, 110, 110)));
-        dc.DrawRectangle(box);
-        dc.SetTextForeground(*wxWHITE);
-        dc.DrawText(str, box.x + 10, box.y + 6);
+    if (toast_bmp_.IsOk() && Clock::now() < toast_until_) {
+        dc.DrawBitmap(toast_bmp_, 12, size.y - toast_bmp_.GetHeight() - 12, false);
     }
 }
 
@@ -2569,64 +3251,77 @@ void MainFrame::draw_controller_overlay(wxDC& dc, const wxSize& size) const {
     default: break;
     }
 
-    const wxColour shell_bg(24, 26, 30);
-    const wxColour shell_border(105, 110, 120);
-    const wxColour idle_btn(58, 62, 70);
-    const wxColour active_red(235, 58, 58);
-    const wxColour active_gold(245, 196, 66);
-
     for (int p = 0; p < pads; ++p) {
-        const std::uint16_t m = active_pad_mask_[static_cast<std::size_t>(p)];
-        const int x0 = base_x + p * (pad_w + gap);
-        const int y0 = base_y;
+        const auto idx = static_cast<std::size_t>(p);
+        const std::uint16_t m = active_pad_mask_[idx];
+        const std::uint32_t key = 0x80000000u | (snes ? 0x10000u : 0u) | static_cast<std::uint32_t>(m);
 
-        dc.SetBrush(wxBrush(shell_bg));
-        dc.SetPen(wxPen(shell_border, 1));
-        dc.DrawRectangle(x0, y0, pad_w, pad_h);
+        if (!pad_ovl_bmp_[idx].IsOk() || pad_ovl_key_[idx] != key) {
+            pad_ovl_key_[idx] = key;
+            if (!pad_ovl_bmp_[idx].IsOk() ||
+                pad_ovl_bmp_[idx].GetWidth() != pad_w ||
+                pad_ovl_bmp_[idx].GetHeight() != pad_h) {
+                pad_ovl_bmp_[idx] = wxBitmap(pad_w, pad_h, 24);
+            }
+            const wxBrush shell_brush(wxColour(24, 26, 30));
+            const wxPen shell_pen(wxColour(105, 110, 120), 1);
+            const wxBrush idle_brush(wxColour(58, 62, 70));
+            const wxBrush red_brush(wxColour(235, 58, 58));
+            const wxBrush gold_brush(wxColour(245, 196, 66));
 
-        auto draw_box = [&](int rx, int ry, int rw, int rh, bool down, bool alt_col = false) {
-            dc.SetBrush(wxBrush(down ? (alt_col ? active_gold : active_red) : idle_btn));
-            dc.SetPen(*wxTRANSPARENT_PEN);
-            dc.DrawRectangle(x0 + rx, y0 + ry, rw, rh);
-        };
+            wxMemoryDC pdc(pad_ovl_bmp_[idx]);
+            pdc.SetBrush(shell_brush);
+            pdc.SetPen(shell_pen);
+            pdc.DrawRectangle(0, 0, pad_w, pad_h);
+            pdc.SetPen(*wxTRANSPARENT_PEN);
 
-        if (!snes) {
-            const int dx = 10, dy = 8;
-            draw_box(dx + 7, dy + 0, 7, 7, (m & (1u << 4)) != 0, true);
-            draw_box(dx + 7, dy + 14, 7, 7, (m & (1u << 5)) != 0, true);
-            draw_box(dx + 0, dy + 7, 7, 7, (m & (1u << 6)) != 0, true);
-            draw_box(dx + 14, dy + 7, 7, 7, (m & (1u << 7)) != 0, true);
-            draw_box(dx + 7, dy + 7, 7, 7, false);
+            auto draw_box = [&](int rx, int ry, int rw, int rh, bool down, bool alt_col = false) {
+                pdc.SetBrush(down ? (alt_col ? gold_brush : red_brush) : idle_brush);
+                pdc.DrawRectangle(rx, ry, rw, rh);
+            };
 
-            draw_box(38, 22, 9, 4, (m & (1u << 2)) != 0);
-            draw_box(50, 22, 9, 4, (m & (1u << 3)) != 0);
+            if (!snes) {
+                const int dx = 10, dy = 8;
+                draw_box(dx + 7, dy + 0, 7, 7, (m & (1u << 4)) != 0, true);
+                draw_box(dx + 7, dy + 14, 7, 7, (m & (1u << 5)) != 0, true);
+                draw_box(dx + 0, dy + 7, 7, 7, (m & (1u << 6)) != 0, true);
+                draw_box(dx + 14, dy + 7, 7, 7, (m & (1u << 7)) != 0, true);
+                draw_box(dx + 7, dy + 7, 7, 7, false);
 
-            draw_box(66, 16, 10, 10, (m & (1u << 1)) != 0);
-            draw_box(80, 16, 10, 10, (m & (1u << 0)) != 0);
-        } else {
-            draw_box(6, 2, 22, 4, (m & (1u << 10)) != 0, true);
-            draw_box(pad_w - 28, 2, 22, 4, (m & (1u << 11)) != 0, true);
+                draw_box(38, 22, 9, 4, (m & (1u << 2)) != 0);
+                draw_box(50, 22, 9, 4, (m & (1u << 3)) != 0);
 
-            const int dx = 10, dy = 14;
-            draw_box(dx + 7, dy + 0, 7, 7, (m & (1u << 4)) != 0, true);
-            draw_box(dx + 7, dy + 14, 7, 7, (m & (1u << 5)) != 0, true);
-            draw_box(dx + 0, dy + 7, 7, 7, (m & (1u << 6)) != 0, true);
-            draw_box(dx + 14, dy + 7, 7, 7, (m & (1u << 7)) != 0, true);
-            draw_box(dx + 7, dy + 7, 7, 7, false);
+                draw_box(66, 16, 10, 10, (m & (1u << 1)) != 0);
+                draw_box(80, 16, 10, 10, (m & (1u << 0)) != 0);
+            } else {
+                draw_box(6, 2, 22, 4, (m & (1u << 10)) != 0, true);
+                draw_box(pad_w - 28, 2, 22, 4, (m & (1u << 11)) != 0, true);
 
-            draw_box(42, 28, 10, 4, (m & (1u << 2)) != 0);
-            draw_box(56, 28, 10, 4, (m & (1u << 3)) != 0);
+                const int dx = 10, dy = 14;
+                draw_box(dx + 7, dy + 0, 7, 7, (m & (1u << 4)) != 0, true);
+                draw_box(dx + 7, dy + 14, 7, 7, (m & (1u << 5)) != 0, true);
+                draw_box(dx + 0, dy + 7, 7, 7, (m & (1u << 6)) != 0, true);
+                draw_box(dx + 14, dy + 7, 7, 7, (m & (1u << 7)) != 0, true);
+                draw_box(dx + 7, dy + 7, 7, 7, false);
 
-            draw_box(86, 12, 8, 8, (m & (1u << 9)) != 0);
-            draw_box(77, 21, 8, 8, (m & (1u << 1)) != 0);
-            draw_box(95, 21, 8, 8, (m & (1u << 8)) != 0);
-            draw_box(86, 30, 8, 8, (m & (1u << 0)) != 0);
+                draw_box(42, 28, 10, 4, (m & (1u << 2)) != 0);
+                draw_box(56, 28, 10, 4, (m & (1u << 3)) != 0);
+
+                draw_box(86, 12, 8, 8, (m & (1u << 9)) != 0);
+                draw_box(77, 21, 8, 8, (m & (1u << 1)) != 0);
+                draw_box(95, 21, 8, 8, (m & (1u << 8)) != 0);
+                draw_box(86, 30, 8, 8, (m & (1u << 0)) != 0);
+            }
+            pdc.SelectObject(wxNullBitmap);
         }
+
+        const int x0 = base_x + p * (pad_w + gap);
+        dc.DrawBitmap(pad_ovl_bmp_[idx], x0, base_y, false);
     }
 }
 
 void MainFrame::update_timer_interval() {
-    if (!timer_.IsRunning() || timer_.GetInterval() != 30) timer_.Start(30);
+    if (!timer_.IsRunning() || timer_.GetInterval() != 100) timer_.Start(100);
     if (system_ && !paused_) wxWakeUpIdle();
 }
 
@@ -2637,20 +3332,30 @@ void MainFrame::update_window_title() {
 
 void MainFrame::update_status_bar() {
     auto* sb = GetStatusBar();
-    if (!sb) return;
-    if (!system_) {
-        if (!toast_text_.empty() && Clock::now() < toast_until_) {
-            sb->SetStatusText(wx_utf8(toast_text_), 0);
-        } else {
-            sb->SetStatusText(wxString::Format("%zu cartridges in library", gallery_panel_->total_count()), 0);
+    if (!sb || !sb->IsShown()) return;
+
+    const auto set_pane = [&](int idx, const wxString& txt) {
+        const auto u = static_cast<std::size_t>(idx);
+        if (last_status_text_[u] != txt) {
+            last_status_text_[u] = txt;
+            sb->SetStatusText(txt, idx);
         }
-        sb->SetStatusText("Idle", 1);
+    };
+
+    const bool toast_active = !toast_text_.empty() && Clock::now() < toast_until_;
+    if (!system_) {
+        if (toast_active) {
+            set_pane(0, wx_utf8(toast_text_));
+        } else {
+            set_pane(0, wxString::Format("%zu cartridges in library", gallery_panel_->total_count()));
+        }
+        set_pane(1, "Idle");
         wxString upd = "Ready";
         if (update_check_) {
             if (const auto& up = update_check_->latest()) upd = "Update v" + wx_utf8(*up);
         }
-        sb->SetStatusText(upd, 2);
-        sb->SetStatusText(wxString::Format("Audio: %s", audio_.backend()), 3);
+        set_pane(2, upd);
+        set_pane(3, wxString::Format("Audio: %s", audio_.backend()));
         return;
     }
 
@@ -2665,21 +3370,61 @@ void MainFrame::update_status_bar() {
         mode_str += wxString::Format(" [TAS %zu/%zu]", tas_playback_->position(), tas_playback_->movie().frame_count());
     }
 
-    if (!toast_text_.empty() && Clock::now() < toast_until_) {
-        sb->SetStatusText(wx_utf8(toast_text_), 0);
-    } else {
-        sb->SetStatusText(wx_utf8(current_title_), 0);
-    }
-    sb->SetStatusText(wxString::Format("%s | %s (%s%d%%)",
-        mode_str, paused_ ? "Paused" : "Running", turbo ? "Turbo " : "", spd), 1);
-    sb->SetStatusText(wxString::Format("%.1f FPS  (%.2f ms)", measured_fps_, last_frame_ms_), 2);
-    sb->SetStatusText(wxString::Format("Slot %d | %s %.0f%%",
-        settings_.state_slot, settings_.mute ? "Muted" : "Audio", audio_.fill() * 100.f), 3);
+    set_pane(0, toast_active ? wx_utf8(toast_text_) : wx_utf8(current_title_));
+    set_pane(1, wxString::Format("%s | %s (%s%d%%)",
+        mode_str, paused_ ? "Paused" : "Running", turbo ? "Turbo " : "", spd));
+    set_pane(2, wxString::Format("%.1f FPS  (%.2f ms)", measured_fps_, last_frame_ms_));
+    set_pane(3, wxString::Format("Slot %d | %s %.0f%%",
+        settings_.state_slot, settings_.mute ? "Muted" : "Audio", audio_.fill() * 100.f));
 }
 
 void MainFrame::show_toast(std::string msg) {
     toast_text_ = std::move(msg);
     toast_until_ = Clock::now() + std::chrono::milliseconds(2400);
+    toast_was_visible_ = !toast_text_.empty();
+
+    if (toast_was_visible_) {
+        const auto str = wx_utf8(toast_text_);
+        wxMemoryDC measure_dc;
+        wxBitmap probe(1, 1, 24);
+        measure_dc.SelectObject(probe);
+        measure_dc.SetFont(GetFont());
+        const auto ext = measure_dc.GetTextExtent(str);
+        measure_dc.SelectObject(wxNullBitmap);
+
+        const int bw = std::max(1, ext.x + 20);
+        const int bh = std::max(1, ext.y + 12);
+        toast_bmp_ = wxBitmap(bw, bh, 24);
+        wxMemoryDC tdc(toast_bmp_);
+        tdc.SetFont(GetFont());
+        tdc.SetBrush(wxBrush(wxColour(20, 20, 20)));
+        tdc.SetPen(wxPen(wxColour(110, 110, 110)));
+        tdc.DrawRectangle(0, 0, bw, bh);
+        tdc.SetTextForeground(*wxWHITE);
+        tdc.DrawText(str, 10, 6);
+        tdc.SelectObject(wxNullBitmap);
+
+        const wxImage timg = toast_bmp_.ConvertToImage();
+        if (timg.IsOk()) {
+            const auto* rgb = timg.GetData();
+            const std::size_t px_count = static_cast<std::size_t>(bw) * bh;
+            toast_rgba_.resize(px_count * 4u);
+            for (std::size_t i = 0; i < px_count; ++i) {
+                toast_rgba_[i * 4 + 0] = rgb[i * 3 + 0];
+                toast_rgba_[i * 4 + 1] = rgb[i * 3 + 1];
+                toast_rgba_[i * 4 + 2] = rgb[i * 3 + 2];
+                toast_rgba_[i * 4 + 3] = 236;
+            }
+            toast_w_ = bw;
+            toast_h_ = bh;
+            ++toast_seq_;
+        }
+    } else {
+        toast_bmp_ = wxBitmap();
+        toast_rgba_.clear();
+        toast_w_ = toast_h_ = 0;
+    }
+
     update_status_bar();
     if (system_) gameplay_canvas_->Refresh(false);
 }
@@ -2710,8 +3455,13 @@ void MainFrame::on_close(wxCloseEvent& ev) {
         settings_.window_height = sz.y;
     }
     record_elapsed_playtime();
+    settings_dirty_ = false;
     settings_.save(settings_file_);
     closing_ = true;
+#if wxUSE_GLCANVAS
+    if (gl_canvas_) gl_canvas_->shutdown_gl();
+#endif
+    update_high_res_timer();
     timer_.Stop();
     Destroy();
 }
@@ -2728,6 +3478,10 @@ public:
         frame->Show();
         frame->apply_launch_post_actions(g_launch_request);
         return true;
+    }
+    int OnExit() override {
+        icons::clear_cache();
+        return wxApp::OnExit();
     }
 };
 
