@@ -161,7 +161,6 @@ std::string generate_disassembly_listing(const System& system, std::uint32_t sta
     std::vector<DecodedLine> lines;
     std::map<std::uint32_t, std::string> labels;
 
-    // Seed hardware vectors for NES / SNES bank 0
     if (!system.is_snes() && start_addr <= 0xfffau && end_addr >= 0xffffu) {
         const auto vec = [&](std::uint16_t a) {
             return static_cast<std::uint32_t>(system.peek(a) | (system.peek(a + 1) << 8));
@@ -180,7 +179,6 @@ std::string generate_disassembly_listing(const System& system, std::uint32_t sta
             dl.bytes[i] = system.peek((pc + i) & max_bus);
         }
 
-        // Detect jump / branch targets of the form "... $XXXX"
         const auto dollar = dis.text.find('$');
         if (dollar != std::string::npos &&
             (dis.text.starts_with("JSR ") || dis.text.starts_with("JMP ") ||
@@ -233,7 +231,6 @@ std::string generate_disassembly_listing(const System& system, std::uint32_t sta
                           line.addr, hex_bytes.c_str(), line.text.c_str());
             out << row << '\n';
         } else {
-            // Structured pseudo-C translation for reverse engineering inspection
             std::string pseudo = "/* " + line.text + " */";
             const auto sp = line.text.find(' ');
             const auto op = line.text.substr(0, sp);
