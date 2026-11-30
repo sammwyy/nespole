@@ -353,6 +353,7 @@ CpuDebuggerWindow::CpuDebuggerWindow(wxWindow* parent, EmulatorHostBridge host)
     txt_bp_addr_->Bind(wxEVT_TEXT_ENTER, [this](wxCommandEvent&) { add_or_remove_breakpoint(); });
     btn_bp_clear->Bind(wxEVT_BUTTON, [this](wxCommandEvent&) {
         breakpoints_.clear();
+        breakpoints_dirty_ = true;
         refresh_view();
     });
     lv_disasm_->Bind(wxEVT_LIST_ITEM_ACTIVATED, [this](wxListEvent& ev) {
@@ -435,6 +436,7 @@ void CpuDebuggerWindow::reset_for_new_rom() {
     skip_pc_.reset();
     temp_step_over_bp_.reset();
     breakpoints_.clear();
+    breakpoints_dirty_ = true;
     refresh_view();
 }
 
@@ -461,26 +463,33 @@ void CpuDebuggerWindow::add_or_remove_breakpoint() {
     const auto* sys = host_.system();
     addr &= (sys && sys->is_snes()) ? 0xffffffu : 0xffffu;
     if (!breakpoints_.erase(addr)) breakpoints_.insert(addr);
+    breakpoints_dirty_ = true;
     refresh_view();
 }
 
 void CpuDebuggerWindow::refresh_view() {
     auto* sys = host_.system();
     if (!sys) {
-        lbl_regs_->SetLabel("No cartridge loaded");
-        lbl_timing_->SetLabel("");
-        lv_disasm_->DeleteAllItems();
-        lb_stack_->Clear();
+        if (lbl_regs_->GetLabel() != "No cartridge loaded") {
+            lbl_regs_->SetLabel("No cartridge loaded");
+            lbl_timing_->SetLabel("");
+            lv_disasm_->DeleteAllItems();
+            lb_stack_->Clear();
+        }
         return;
     }
 
-    btn_run_pause_->SetLabel(host_.is_paused() ? "Resume" : "Pause");
+    const wxString want_btn = host_.is_paused() ? "Resume" : "Pause";
+    if (btn_run_pause_->GetLabel() != want_btn) btn_run_pause_->SetLabel(want_btn);
+
     const auto d = sys->debug_state();
     static constexpr const char* snes_f[]{"N", "V", "M", "X", "D", "I", "Z", "C"};
     static constexpr const char* nes_f[]{"N", "V", "-", "B", "D", "I", "Z", "C"};
     for (int i = 0; i < 8; ++i) {
-        cb_flags_[i]->SetLabel(sys->is_snes() ? snes_f[i] : nes_f[i]);
-        cb_flags_[i]->SetValue((d.status & (128 >> i)) != 0);
+        const wxString flbl = sys->is_snes() ? snes_f[i] : nes_f[i];
+        if (cb_flags_[i]->GetLabel() != flbl) cb_flags_[i]->SetLabel(flbl);
+        const bool fval = (d.status & (128 >> i)) != 0;
+        if (cb_flags_[i]->GetValue() != fval) cb_flags_[i]->SetValue(fval);
     }
 
     char reg_buf[160]{};
@@ -488,7 +497,8 @@ void CpuDebuggerWindow::refresh_view() {
         ? "PC:$%06X   A:$%04X   X:$%04X   Y:$%04X   SP:$%04X   P:$%02X"
         : "PC:$%04X   A:$%02X   X:$%02X   Y:$%02X   SP:$%02X   P:$%02X",
         d.pc, d.a, d.x, d.y, d.sp, d.status);
-    lbl_regs_->SetLabel(reg_buf);
+    const wxString reg_str = wxString::FromAscii(reg_buf);
+    if (lbl_regs_->GetLabel() != reg_str) lbl_regs_->SetLabel(reg_str);
 
     char ext_buf[160]{};
     if (sys->is_snes()) {
@@ -501,10 +511,12 @@ void CpuDebuggerWindow::refresh_view() {
                       sys->mapper(), banks[0], banks[1], banks[2], banks[3], d.scanline, d.dot,
                       static_cast<unsigned long long>(d.frames), static_cast<unsigned long long>(d.cycles));
     }
-    lbl_timing_->SetLabel(ext_buf);
+    const wxString ext_str = wxString::FromAscii(ext_buf);
+    if (lbl_timing_->GetLabel() != ext_str) lbl_timing_->SetLabel(ext_str);
 
     lv_disasm_->Freeze();
-    lv_disasm_->DeleteAllItems();
+    const bool reuse_rows = (lv_disasm_->GetItemCount() == 24);
+    if (!reuse_rows) lv_disasm_->DeleteAllItems();
     auto start = d.pc;
     CpuWidths widths{d.accumulator8, d.index8, d.emulation};
     for (int back = 0; !sys->is_snes() && back < 4; ++back) {
@@ -514,45 +526,77 @@ void CpuDebuggerWindow::refresh_view() {
         }
     }
     long pc_row = -1;
+    static constexpr char kHex[] = "0123456789ABCDEF";
     for (long i = 0; i < 24; ++i) {
         const auto op = sys->disassemble(start, &widths);
         widths = op.next_widths;
-        const wxString marker = wxString::Format("%s%s",
-            breakpoints_.contains(start) ? "*" : "",
-            start == d.pc ? ">" : "");
-        const long row = lv_disasm_->InsertItem(i, marker);
-        lv_disasm_->SetItem(row, 1, wxString::Format(sys->is_snes() ? "$%06X" : "$%04X", start));
-        std::string bytes_str;
+        char mark_buf[4]{};
+        int mi = 0;
+        if (breakpoints_.contains(start)) mark_buf[mi++] = '*';
+        if (start == d.pc) mark_buf[mi++] = '>';
+        const wxString marker = wxString::FromAscii(mark_buf);
+
+        char pc_buf[12]{};
+        std::snprintf(pc_buf, sizeof pc_buf, sys->is_snes() ? "$%06X" : "$%04X", start);
+        const wxString pc_str = wxString::FromAscii(pc_buf);
+
+        char bytes_buf[16]{};
         const unsigned nbytes = std::clamp(op.size, 1u, 4u);
         for (unsigned b = 0; b < nbytes; ++b) {
-            char hx[4]{};
-            std::snprintf(hx, sizeof hx, "%02X ", sys->debug_read(MemorySpace::Cpu, start + b));
-            bytes_str += hx;
+            const auto v = sys->debug_read(MemorySpace::Cpu, start + b);
+            bytes_buf[b * 3 + 0] = kHex[v >> 4];
+            bytes_buf[b * 3 + 1] = kHex[v & 15];
+            bytes_buf[b * 3 + 2] = ' ';
         }
-        lv_disasm_->SetItem(row, 2, bytes_str);
-        lv_disasm_->SetItem(row, 3, wx_utf8(op.text));
-        if (start == d.pc) pc_row = row;
+        const wxString bytes_str = wxString::FromAscii(bytes_buf);
+        const wxString op_str = wx_utf8(op.text);
+
+        if (reuse_rows) {
+            if (lv_disasm_->GetItemText(i, 0) != marker) lv_disasm_->SetItem(i, 0, marker);
+            if (lv_disasm_->GetItemText(i, 1) != pc_str) lv_disasm_->SetItem(i, 1, pc_str);
+            if (lv_disasm_->GetItemText(i, 2) != bytes_str) lv_disasm_->SetItem(i, 2, bytes_str);
+            if (lv_disasm_->GetItemText(i, 3) != op_str) lv_disasm_->SetItem(i, 3, op_str);
+        } else {
+            const long row = lv_disasm_->InsertItem(i, marker);
+            lv_disasm_->SetItem(row, 1, pc_str);
+            lv_disasm_->SetItem(row, 2, bytes_str);
+            lv_disasm_->SetItem(row, 3, op_str);
+        }
+        if (start == d.pc) pc_row = i;
         start = (start & 0xff0000u) | ((start + std::max(1u, op.size)) & 0xffffu);
     }
-    if (pc_row >= 0) {
+    if (pc_row >= 0 && lv_disasm_->GetFirstSelected() != pc_row) {
         lv_disasm_->Select(pc_row);
         lv_disasm_->EnsureVisible(pc_row);
     }
     lv_disasm_->Thaw();
 
+    const bool reuse_stack = (lb_stack_->GetCount() == 16);
     lb_stack_->Freeze();
-    lb_stack_->Clear();
+    if (!reuse_stack) lb_stack_->Clear();
     const std::uint32_t sp_base = sys->is_snes() ? d.sp : (0x0100u | (d.sp & 0xffu));
     for (unsigned off = 1; off <= 16; ++off) {
         const std::uint32_t addr = sys->is_snes() ? ((sp_base + off) & 0xffffu) : (0x0100u | ((d.sp + off) & 0xffu));
         const auto val = sys->debug_read(MemorySpace::Cpu, addr);
-        lb_stack_->Append(wxString::Format("$%04X:  $%02X", addr, val));
+        char st_buf[24]{};
+        std::snprintf(st_buf, sizeof st_buf, "$%04X:  $%02X", addr, val);
+        const wxString st_str = wxString::FromAscii(st_buf);
+        if (reuse_stack) {
+            if (lb_stack_->GetString(off - 1) != st_str) lb_stack_->SetString(off - 1, st_str);
+        } else {
+            lb_stack_->Append(st_str);
+        }
     }
     lb_stack_->Thaw();
 
-    lb_breakpoints_->Clear();
-    for (const auto bp : breakpoints_) {
-        lb_breakpoints_->Append(wxString::Format(sys->is_snes() ? "$%06X" : "$%04X", bp));
+    if (breakpoints_dirty_) {
+        breakpoints_dirty_ = false;
+        lb_breakpoints_->Freeze();
+        lb_breakpoints_->Clear();
+        for (const auto bp : breakpoints_) {
+            lb_breakpoints_->Append(wxString::Format(sys->is_snes() ? "$%06X" : "$%04X", bp));
+        }
+        lb_breakpoints_->Thaw();
     }
 }
 
@@ -783,7 +827,10 @@ void MemoryViewerWindow::populate_spaces(bool is_snes) {
 void MemoryViewerWindow::refresh_view() {
     auto* sys = host_.system();
     if (!sys) {
-        txt_hex_dump_->ChangeValue("Load a cartridge to inspect live memory.");
+        if (last_hex_dump_ != "<empty>") {
+            last_hex_dump_ = "<empty>";
+            txt_hex_dump_->ChangeValue("Load a cartridge to inspect live memory.");
+        }
         return;
     }
     if (sys->is_snes() != last_is_snes_) {
@@ -800,41 +847,60 @@ void MemoryViewerWindow::refresh_view() {
     const auto limit = sys->is_snes() ? snes_limits[std::clamp(space_index_, 0, 5)] : nes_limits[std::clamp(space_index_, 0, 4)];
     base_addr_ = std::min(base_addr_, limit) & ~15u;
 
-    std::ostringstream out;
-    out << "Offset    00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F   ASCII\n"
-        << "-----------------------------------------------------------------------------\n";
+    static constexpr char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    out.reserve(1500);
+    out += "Offset    00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F   ASCII\n"
+           "-----------------------------------------------------------------------------\n";
 
-    const std::uint32_t end = std::min<std::uint64_t>(static_cast<std::uint64_t>(limit) + 1, static_cast<std::uint64_t>(base_addr_) + 256);
+    const std::uint32_t end = static_cast<std::uint32_t>(
+        std::min<std::uint64_t>(static_cast<std::uint64_t>(limit) + 1, static_cast<std::uint64_t>(base_addr_) + 256));
     for (std::uint32_t row = base_addr_; row < end; row += 16) {
         char hdr[16]{};
         std::snprintf(hdr, sizeof hdr, sys->is_snes() ? "%06X:   " : "  %04X:   ", row);
-        out << hdr;
-        std::string ascii;
+        out += hdr;
+        char ascii[17]{};
         for (std::uint32_t c = 0; c < 16; ++c) {
-            if (c == 8) out << ' ';
+            if (c == 8) out.push_back(' ');
             if (row + c <= limit) {
                 const auto b = sys->debug_read(sp, row + c);
-                char hx[4]{};
-                std::snprintf(hx, sizeof hx, "%02X ", b);
-                out << hx;
-                ascii.push_back((b >= 32 && b <= 126) ? static_cast<char>(b) : '.');
+                out.push_back(kHex[b >> 4]);
+                out.push_back(kHex[b & 15]);
+                out.push_back(' ');
+                ascii[c] = (b >= 32 && b <= 126) ? static_cast<char>(b) : '.';
             } else {
-                out << "   ";
-                ascii.push_back(' ');
+                out.append("   ", 3);
+                ascii[c] = ' ';
             }
         }
-        out << "  " << ascii << '\n';
+        out.append("  ", 2);
+        out.append(ascii, 16);
+        out.push_back('\n');
     }
-    txt_hex_dump_->ChangeValue(out.str());
+    if (out != last_hex_dump_) {
+        last_hex_dump_ = std::move(out);
+        txt_hex_dump_->ChangeValue(last_hex_dump_);
+    }
 
+    const bool reuse_watches = (lv_watches_->GetItemCount() == static_cast<int>(watches_.size()));
     lv_watches_->Freeze();
-    lv_watches_->DeleteAllItems();
+    if (!reuse_watches) lv_watches_->DeleteAllItems();
     for (std::size_t i = 0; i < watches_.size(); ++i) {
         const auto a = watches_[i] & limit;
         const auto b = sys->debug_read(sp, a);
-        const long r = lv_watches_->InsertItem(static_cast<long>(i), wxString::Format("$%04X", a));
-        lv_watches_->SetItem(r, 1, wxString::Format("$%02X", b));
-        lv_watches_->SetItem(r, 2, wxString::Format("%u", b));
+        const auto r = static_cast<long>(i);
+        const wxString astr = wxString::Format("$%04X", a);
+        const wxString hstr = wxString::Format("$%02X", b);
+        const wxString dstr = wxString::Format("%u", b);
+        if (reuse_watches) {
+            if (lv_watches_->GetItemText(r, 0) != astr) lv_watches_->SetItem(r, 0, astr);
+            if (lv_watches_->GetItemText(r, 1) != hstr) lv_watches_->SetItem(r, 1, hstr);
+            if (lv_watches_->GetItemText(r, 2) != dstr) lv_watches_->SetItem(r, 2, dstr);
+        } else {
+            const long ins = lv_watches_->InsertItem(r, astr);
+            lv_watches_->SetItem(ins, 1, hstr);
+            lv_watches_->SetItem(ins, 2, dstr);
+        }
     }
     lv_watches_->Thaw();
 }
@@ -1035,20 +1101,20 @@ void PpuViewerWindow::update_selected_sprite_preview() {
 void PpuViewerWindow::refresh_view() {
     auto* sys = host_.system();
     if (!sys) {
-        lbl_video_state_->SetLabel("No cartridge loaded");
+        if (lbl_video_state_->GetLabel() != "No cartridge loaded")
+            lbl_video_state_->SetLabel("No cartridge loaded");
         return;
     }
 
     const auto v = sys->video_debug();
-    ch_bg_layer_->Enable(sys->is_snes());
-    if (sys->is_snes()) {
-        lbl_video_state_->SetLabel(wxString::Format("SNES Mode %u | %dx%d | Scroll %u,%u",
-                                                    v.mode, sys->width(), sys->height(),
-                                                    v.layers[snes_bg_layer_].x, v.layers[snes_bg_layer_].y));
-    } else {
-        lbl_video_state_->SetLabel(wxString::Format("NES PPU | Scroll %u,%u | BG $%04X",
-                                                    v.scroll_x, v.scroll_y, v.background_pattern));
-    }
+    if (ch_bg_layer_->IsEnabled() != sys->is_snes()) ch_bg_layer_->Enable(sys->is_snes());
+    const wxString vstate = sys->is_snes()
+        ? wxString::Format("SNES Mode %u | %dx%d | Scroll %u,%u",
+                           v.mode, sys->width(), sys->height(),
+                           v.layers[snes_bg_layer_].x, v.layers[snes_bg_layer_].y)
+        : wxString::Format("NES PPU | Scroll %u,%u | BG $%04X",
+                           v.scroll_x, v.scroll_y, v.background_pattern);
+    if (lbl_video_state_->GetLabel() != vstate) lbl_video_state_->SetLabel(vstate);
 
     const int tab = tabs_->GetSelection();
     if (tab == 0) {
@@ -1063,11 +1129,13 @@ void PpuViewerWindow::refresh_view() {
             canvas_nametables_->set_image(render_nes_nametables(*sys), vp, show_grid_);
         }
     } else if (tab == 2) {
-        lv_oam_->Freeze();
-        lv_oam_->DeleteAllItems();
         const unsigned count = sys->is_snes() ? 128u : 64u;
+        const bool reuse_oam = (lv_oam_->GetItemCount() == static_cast<int>(count));
+        lv_oam_->Freeze();
+        if (!reuse_oam) lv_oam_->DeleteAllItems();
         for (unsigned i = 0; i < count; ++i) {
-            const long row = lv_oam_->InsertItem(static_cast<long>(i), wxString::Format("%02u", i));
+            const auto row = static_cast<long>(i);
+            if (!reuse_oam) lv_oam_->InsertItem(row, wxString::Format("%02u", i));
             const auto order = sys->is_snes() ? std::array{0u, 1u, 2u, 3u} : std::array{3u, 0u, 1u, 2u};
             unsigned attr_val = 0;
             for (unsigned col = 0; col < 4; ++col) {
@@ -1075,16 +1143,19 @@ void PpuViewerWindow::refresh_view() {
                 if (col == 3) attr_val = val;
                 if (sys->is_snes() && col == 0)
                     val |= ((sys->debug_read(MemorySpace::Oam, 512 + i / 4) >> ((i % 4) * 2)) & 1u) << 8;
-                lv_oam_->SetItem(row, static_cast<int>(col + 1),
-                                 wxString::Format((sys->is_snes() && col == 0) ? "$%03X" : "$%02X", val));
+                const wxString cstr = wxString::Format((sys->is_snes() && col == 0) ? "$%03X" : "$%02X", val);
+                if (!reuse_oam || lv_oam_->GetItemText(row, static_cast<int>(col + 1)) != cstr)
+                    lv_oam_->SetItem(row, static_cast<int>(col + 1), cstr);
             }
-            if (!sys->is_snes()) {
-                lv_oam_->SetItem(row, 5, wxString::Format("P%u %s%s%s",
+            const wxString fstr = sys->is_snes()
+                ? wxString()
+                : wxString::Format("P%u %s%s%s",
                     attr_val & 3u,
                     (attr_val & 0x40) ? "H " : "",
                     (attr_val & 0x80) ? "V " : "",
-                    (attr_val & 0x20) ? "BG" : "FG"));
-            }
+                    (attr_val & 0x20) ? "BG" : "FG");
+            if (!reuse_oam || lv_oam_->GetItemText(row, 5) != fstr)
+                lv_oam_->SetItem(row, 5, fstr);
         }
         lv_oam_->Thaw();
         update_selected_sprite_preview();
@@ -1098,7 +1169,8 @@ void PpuViewerWindow::refresh_view() {
             hex << std::hex << std::uppercase << std::setw(2) << std::setfill('0') << vcol << ' ';
             if (i % 16 == 15) hex << '\n';
         }
-        txt_palette_hex_->ChangeValue(hex.str());
+        const wxString pstr = wxString::FromAscii(hex.str().c_str());
+        if (txt_palette_hex_->GetValue() != pstr) txt_palette_hex_->ChangeValue(pstr);
     }
 }
 
@@ -1161,10 +1233,12 @@ ApuViewerWindow::ApuViewerWindow(wxWindow* parent, EmulatorHostBridge host, std:
 void ApuViewerWindow::refresh_view() {
     auto* sys = host_.system();
     const float fill = host_.audio_buffer_fill ? host_.audio_buffer_fill() : 0.f;
-    buf_meter_->SetValue(std::clamp(static_cast<int>(std::round(fill * 100.f)), 0, 100));
+    const int fill_pct = std::clamp(static_cast<int>(std::round(fill * 100.f)), 0, 100);
+    if (buf_meter_->GetValue() != fill_pct) buf_meter_->SetValue(fill_pct);
 
     if (!sys) {
-        lbl_summary_->SetLabel("No cartridge loaded");
+        if (lbl_summary_->GetLabel() != "No cartridge loaded")
+            lbl_summary_->SetLabel("No cartridge loaded");
         return;
     }
 
@@ -1172,35 +1246,51 @@ void ApuViewerWindow::refresh_view() {
 
     constexpr std::array<const char*, 5> nes_names{"Pulse 1", "Pulse 2", "Triangle", "Noise", "DMC"};
     const bool snes = sys->is_snes();
+    const int cur_mode = snes ? 1 : 0;
+    const bool mode_changed = (cur_mode != last_apu_mode_);
+    last_apu_mode_ = cur_mode;
+
     const auto chans = sys->audio_channels();
     const auto mute_mask = host_.settings ? (snes ? host_.settings->snes_channel_mute : host_.settings->nes_channel_mute) : 0;
     const double cpu_hz = sys->console_model() == ConsoleModel::NES_PAL ? 1662607.0
                         : sys->console_model() == ConsoleModel::Dendy ? 1773448.0 : 1789773.0;
 
-    lbl_summary_->SetLabel(wxString::Format("%s Synthesis @ %u Hz", snes ? "SNES S-DSP" : "NES APU + Expansion", sys->sample_rate()));
+    const wxString sum_str = wxString::Format("%s Synthesis @ %u Hz", snes ? "SNES S-DSP" : "NES APU + Expansion", sys->sample_rate());
+    if (lbl_summary_->GetLabel() != sum_str) lbl_summary_->SetLabel(sum_str);
+
     for (std::size_t i = 0; i < 8; ++i) {
         const bool active_slot = snes || i < 5;
-        ch_enable_[i]->Show(active_slot);
-        ch_meter_[i]->Show(active_slot);
-        ch_info_[i]->Show(active_slot);
+        if (mode_changed) {
+            ch_enable_[i]->Show(active_slot);
+            ch_meter_[i]->Show(active_slot);
+            ch_info_[i]->Show(active_slot);
+        }
         if (!active_slot) continue;
 
-        ch_enable_[i]->SetLabel(snes ? wxString::Format("Voice %zu", i + 1) : wxString(nes_names[i]));
-        ch_enable_[i]->SetValue((mute_mask & (1u << i)) == 0);
-        ch_meter_[i]->SetValue(std::clamp(static_cast<int>(std::round(chans[i].level * 100.f)), 0, 100));
+        if (mode_changed) {
+            ch_enable_[i]->SetLabel(snes ? wxString::Format("Voice %zu", i + 1) : wxString(nes_names[i]));
+        }
+        const bool want_en = (mute_mask & (1u << i)) == 0;
+        if (ch_enable_[i]->GetValue() != want_en) ch_enable_[i]->SetValue(want_en);
 
+        const int lvl = std::clamp(static_cast<int>(std::round(chans[i].level * 100.f)), 0, 100);
+        if (ch_meter_[i]->GetValue() != lvl) ch_meter_[i]->SetValue(lvl);
+
+        char ibuf[48]{};
         if (snes) {
-            ch_info_[i]->SetLabel(wxString::Format("Pitch:$%04X  Env:%3u", chans[i].period, chans[i].remaining));
+            std::snprintf(ibuf, sizeof ibuf, "Pitch:$%04X  Env:%3u", chans[i].period, chans[i].remaining);
         } else if (i < 3 && chans[i].period >= 2 && chans[i].remaining > 0) {
             const double div = (i == 2 ? 32.0 : 16.0) * (chans[i].period + 1.0);
             const double hz = cpu_hz / div;
             const auto note = note_name_for_hz(hz);
-            ch_info_[i]->SetLabel(wxString::Format("%6.1f Hz %-3s  Len:%03u", hz, note.c_str(), chans[i].remaining));
+            std::snprintf(ibuf, sizeof ibuf, "%6.1f Hz %-3s  Len:%03u", hz, note.c_str(), chans[i].remaining);
         } else {
-            ch_info_[i]->SetLabel(wxString::Format("Per:%04u       Len:%03u", chans[i].period, chans[i].remaining));
+            std::snprintf(ibuf, sizeof ibuf, "Per:%04u       Len:%03u", chans[i].period, chans[i].remaining);
         }
+        const wxString istr = wxString::FromAscii(ibuf);
+        if (ch_info_[i]->GetLabel() != istr) ch_info_[i]->SetLabel(istr);
     }
-    Layout();
+    if (mode_changed) Layout();
 }
 
 }

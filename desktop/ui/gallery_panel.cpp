@@ -190,9 +190,12 @@ private:
         const auto sel = owner_.selected_filtered_index();
         const auto bopts = owner_.badge_options();
 
-        wxFont badge_font = dc.GetFont();
-        badge_font.SetPointSize(std::max(7, badge_font.GetPointSize() - 2));
-        badge_font.SetWeight(wxFONTWEIGHT_BOLD);
+        if (!badge_font_.IsOk()) {
+            badge_font_ = dc.GetFont();
+            badge_font_.SetPointSize(std::max(7, badge_font_.GetPointSize() - 2));
+            badge_font_.SetWeight(wxFONTWEIGHT_BOLD);
+        }
+        const wxFont base_font = GetFont();
 
         for (std::size_t i = 0; i < filt.size(); ++i) {
             const wxRect r = card_rect(static_cast<int>(i), m);
@@ -204,23 +207,21 @@ private:
             const wxRect art_box(r.x, r.y, r.width, r.height - 30);
             wxRect thumb_drawn = art_box;
 
-            if (const auto* cov = owner_.cover_for(g.rom_id); cov && cov->IsOk()) {
-                const wxBitmap scaled = scale_cover_fit(*cov, art_box.width - 4, art_box.height - 4);
-                if (scaled.IsOk()) {
-                    thumb_drawn = {
-                        art_box.x + (art_box.width - scaled.GetWidth()) / 2,
-                        art_box.y + (art_box.height - scaled.GetHeight()) / 2,
-                        scaled.GetWidth(),
-                        scaled.GetHeight()
-                    };
-                    dc.DrawBitmap(scaled, thumb_drawn.x, thumb_drawn.y, false);
-                }
+            if (const auto* scaled = owner_.scaled_cover_for(g.rom_id, art_box.width - 4, art_box.height - 4);
+                scaled && scaled->IsOk()) {
+                thumb_drawn = {
+                    art_box.x + (art_box.width - scaled->GetWidth()) / 2,
+                    art_box.y + (art_box.height - scaled->GetHeight()) / 2,
+                    scaled->GetWidth(),
+                    scaled->GetHeight()
+                };
+                dc.DrawBitmap(*scaled, thumb_drawn.x, thumb_drawn.y, false);
             } else {
                 thumb_drawn = {art_box.x + 8, art_box.y + 4, art_box.width - 16, art_box.height - 8};
                 dc.SetBrush(wxBrush(face_bg));
                 dc.SetPen(wxPen(border_col));
                 dc.DrawRectangle(thumb_drawn);
-                dc.SetFont(GetFont());
+                dc.SetFont(base_font);
                 dc.SetTextForeground(txt_fg);
                 const wxString ph = wx_utf8(g.console_tag.empty() ? "ROM" : g.console_tag);
                 const auto pext = dc.GetTextExtent(ph);
@@ -235,17 +236,18 @@ private:
                                  thumb_drawn.width + 4, thumb_drawn.height + 4);
             }
 
-            std::vector<std::string> tags;
-            if (bopts.show_console && !g.console_tag.empty()) tags.push_back(g.console_tag);
-            if (bopts.show_region && !g.region_tag.empty()) tags.push_back(g.region_tag);
-            if (bopts.show_mapper && !g.mapper_tag.empty()) tags.push_back(g.mapper_tag);
+            const std::string* tag_ptrs[3]{};
+            int tag_count = 0;
+            if (bopts.show_console && !g.console_tag.empty()) tag_ptrs[tag_count++] = &g.console_tag;
+            if (bopts.show_region && !g.region_tag.empty()) tag_ptrs[tag_count++] = &g.region_tag;
+            if (bopts.show_mapper && !g.mapper_tag.empty()) tag_ptrs[tag_count++] = &g.mapper_tag;
 
-            if (!tags.empty()) {
-                dc.SetFont(badge_font);
+            if (tag_count > 0) {
+                dc.SetFont(badge_font_);
                 int bx = thumb_drawn.x + 4;
                 const int by = thumb_drawn.y + 4;
-                for (const auto& t : tags) {
-                    const wxString ts = wx_utf8(t);
+                for (int ti = 0; ti < tag_count; ++ti) {
+                    const wxString ts = wx_utf8(*tag_ptrs[ti]);
                     const auto ext = dc.GetTextExtent(ts);
                     const int bw = ext.x + 6;
                     const int bh = ext.y + 2;
@@ -257,7 +259,7 @@ private:
                     dc.DrawText(ts, bx + 3, by + 1);
                     bx += bw + 3;
                 }
-                dc.SetFont(GetFont());
+                dc.SetFont(base_font);
             }
 
             const wxRect text_rect(r.x, art_box.GetBottom() + 4, r.width, 24);
@@ -265,11 +267,15 @@ private:
             dc.SetTextForeground(is_sel ? sel_bg : txt_fg);
             wxString title = (g.favorite ? "* " : "") + wx_utf8(g.title);
             auto text_ext = dc.GetTextExtent(title);
-            if (text_ext.x > text_rect.width) {
-                while (title.length() > 4 && dc.GetTextExtent(title + "...").x > text_rect.width) {
-                    title.RemoveLast();
+            if (text_ext.x > text_rect.width && title.length() > 4) {
+                std::size_t lo = 4;
+                std::size_t hi = title.length();
+                while (lo < hi) {
+                    const std::size_t mid = (lo + hi + 1) / 2;
+                    if (dc.GetTextExtent(title.Left(mid) + "...").x <= text_rect.width) lo = mid;
+                    else hi = mid - 1;
                 }
-                title += "...";
+                title = title.Left(lo) + "...";
                 text_ext = dc.GetTextExtent(title);
             }
             dc.DrawText(title, text_rect.x + std::max(0, (text_rect.width - text_ext.x) / 2), text_rect.y + 2);
@@ -277,6 +283,7 @@ private:
         }
     }
 
+    wxFont badge_font_;
     GalleryPanel& owner_;
 };
 
@@ -460,30 +467,66 @@ GalleryPanel::GalleryPanel(wxWindow* parent, nespole::gui::CoverLoader& cover_lo
 }
 
 void GalleryPanel::set_games(std::vector<LibraryGame> games, GalleryViewMode mode, int card_zoom) {
+    for (auto& g : games) {
+        if (g.search_key.empty()) {
+            g.search_key = lower_str(g.title + " " + g.filename + " " + g.mapper_label);
+        }
+    }
     games_ = std::move(games);
+    next_cover_req_idx_ = 0;
+    cached_insp_rom_id_.clear();
     card_zoom_ = std::clamp(card_zoom, 0, 2);
-    set_view_mode(mode);
+    mode_ = mode;
+    view_choice_->SetSelection(mode_ == GalleryViewMode::ListView ? 0 : 1);
     apply_filter();
     request_missing_covers();
 }
 
-void GalleryPanel::update_browser_page() {
-    if (filtered_indices_.empty()) {
-        browser_book_->SetSelection(2);
+void GalleryPanel::sync_registry(const RomRegistry& registry) {
+    bool changed = false;
+    for (auto& g : games_) {
+        bool fav = false;
+        std::uint64_t secs = 0;
+        std::uint64_t last = 0;
+        if (const auto* meta = registry.find(g.rom_id)) {
+            fav = meta->favorite;
+            secs = meta->play_seconds;
+            last = meta->last_played_epoch;
+        }
+        if (g.favorite != fav || g.play_seconds != secs || g.last_played != last) {
+            g.favorite = fav;
+            g.play_seconds = secs;
+            g.last_played = last;
+            changed = true;
+        }
+    }
+    if (changed) {
+        apply_filter();
     } else {
-        browser_book_->SetSelection(mode_ == GalleryViewMode::ListView ? 0 : 1);
+        refresh_inspector();
+    }
+}
+
+void GalleryPanel::update_browser_page() {
+    const int want = filtered_indices_.empty() ? 2 : (mode_ == GalleryViewMode::ListView ? 0 : 1);
+    if (browser_book_->GetSelection() != want) {
+        browser_book_->SetSelection(want);
+        Layout();
     }
     if (mode_ == GalleryViewMode::GridCards) grid_canvas_->update_virtual_height();
-    Layout();
 }
 
 void GalleryPanel::set_view_mode(GalleryViewMode mode) {
+    if (mode_ == mode && view_choice_->GetSelection() == (mode == GalleryViewMode::ListView ? 0 : 1)) {
+        return;
+    }
     mode_ = mode;
     view_choice_->SetSelection(mode_ == GalleryViewMode::ListView ? 0 : 1);
     update_browser_page();
 }
 
 void GalleryPanel::set_inspector_visible(bool visible) {
+    if (show_inspector_ == visible && splitter_->IsSplit() == visible) return;
     show_inspector_ = visible;
     if (visible) {
         if (!splitter_->IsSplit()) {
@@ -499,12 +542,21 @@ void GalleryPanel::set_inspector_visible(bool visible) {
 }
 
 void GalleryPanel::set_badge_options(GridBadgeOptions opts) {
+    if (badge_opts_.show_console == opts.show_console &&
+        badge_opts_.show_region == opts.show_region &&
+        badge_opts_.show_mapper == opts.show_mapper) {
+        return;
+    }
     badge_opts_ = opts;
     grid_canvas_->Refresh(false);
 }
 
 void GalleryPanel::set_card_zoom(int zoom) {
-    card_zoom_ = std::clamp(zoom, 0, 2);
+    const int clamped = std::clamp(zoom, 0, 2);
+    if (card_zoom_ == clamped) return;
+    card_zoom_ = clamped;
+    scaled_covers_.clear();
+    scaled_cover_box_ = {};
     grid_canvas_->update_virtual_height();
 }
 
@@ -513,12 +565,34 @@ const wxBitmap* GalleryPanel::cover_for(const std::string& key) const {
     return it == covers_.end() ? nullptr : &it->second;
 }
 
+const wxBitmap* GalleryPanel::scaled_cover_for(const std::string& key, int max_w, int max_h) const {
+    if (max_w <= 0 || max_h <= 0) return nullptr;
+    if (scaled_cover_box_.x != max_w || scaled_cover_box_.y != max_h) {
+        scaled_covers_.clear();
+        scaled_cover_box_ = {max_w, max_h};
+    }
+    if (const auto it = scaled_covers_.find(key); it != scaled_covers_.end()) {
+        return it->second.IsOk() ? &it->second : nullptr;
+    }
+    const auto* raw = cover_for(key);
+    if (!raw || !raw->IsOk()) return nullptr;
+    auto& slot = scaled_covers_[key];
+    slot = scale_cover_fit(*raw, max_w, max_h);
+    return slot.IsOk() ? &slot : nullptr;
+}
+
 void GalleryPanel::request_missing_covers() {
-    for (const auto& game : games_) {
-        if (covers_.contains(game.rom_id) || requested_covers_[game.rom_id]) continue;
-        if (cover_loader_.request(game.rom_id, game.cover_system, game.title)) {
-            requested_covers_[game.rom_id] = true;
+    while (next_cover_req_idx_ < games_.size()) {
+        const auto& game = games_[next_cover_req_idx_];
+        if (covers_.contains(game.rom_id) || requested_covers_.contains(game.rom_id)) {
+            ++next_cover_req_idx_;
+            continue;
         }
+        if (!cover_loader_.request(game.rom_id, game.cover_system, game.title)) {
+            break;
+        }
+        requested_covers_[game.rom_id] = true;
+        ++next_cover_req_idx_;
     }
 }
 
@@ -528,10 +602,14 @@ void GalleryPanel::poll_covers() {
     for (auto& res : ready) {
         if (!res.image.rgba.empty()) {
             covers_[res.key] = bitmap_from_rgba(res.image.width, res.image.height, res.image.rgba);
+            scaled_covers_.erase(res.key);
+            if (res.key == cached_insp_rom_id_) cached_insp_rom_id_.clear();
             any_new = true;
         }
     }
-    request_missing_covers();
+    if (next_cover_req_idx_ < games_.size()) {
+        request_missing_covers();
+    }
     if (any_new) {
         if (mode_ == GalleryViewMode::GridCards) grid_canvas_->Refresh(false);
         refresh_inspector();
@@ -561,20 +639,30 @@ void GalleryPanel::refresh_inspector() {
     btn_extract_->Enable(has_sel);
 
     if (!has_sel) {
-        insp_cover_->SetBitmap(make_placeholder_cover(190, 150, "No ROM Selected"));
-        insp_title_->SetLabel("No Cartridge Selected");
-        insp_meta_->SetLabel("Select a cartridge in the table\nto view hardware metadata, or\ndouble-click to launch.");
-        insp_path_->SetLabel("");
-        inspector_panel_->Layout();
+        if (cached_insp_rom_id_ != "<none>") {
+            cached_insp_rom_id_ = "<none>";
+            cached_insp_has_cov_ = false;
+            insp_cover_->SetBitmap(make_placeholder_cover(190, 150, "No ROM Selected"));
+            insp_title_->SetLabel("No Cartridge Selected");
+            insp_meta_->SetLabel("Select a cartridge in the table\nto view hardware metadata, or\ndouble-click to launch.");
+            insp_path_->SetLabel("");
+            inspector_panel_->Layout();
+        }
         return;
     }
 
     const auto& g = games_[filtered_indices_[*selected_filtered_]];
     const auto badge = nespole::gui::console_badge(g.cover_system);
-    if (const auto* cov = cover_for(g.rom_id); cov && cov->IsOk()) {
-        insp_cover_->SetBitmap(scale_cover_fit(*cov, 190, 150));
-    } else {
-        insp_cover_->SetBitmap(make_placeholder_cover(190, 150, wx_utf8(badge.label)));
+    const auto* cov = cover_for(g.rom_id);
+    const bool has_cov = (cov && cov->IsOk());
+    if (cached_insp_rom_id_ != g.rom_id || cached_insp_has_cov_ != has_cov) {
+        cached_insp_rom_id_ = g.rom_id;
+        cached_insp_has_cov_ = has_cov;
+        if (has_cov) {
+            insp_cover_->SetBitmap(scale_cover_fit(*cov, 190, 150));
+        } else {
+            insp_cover_->SetBitmap(make_placeholder_cover(190, 150, wx_utf8(badge.label)));
+        }
     }
 
     insp_title_->SetLabel((g.favorite ? "* " : "") + wx_utf8(g.title));
@@ -612,7 +700,8 @@ void GalleryPanel::apply_filter() {
         if (sys_sel == 5 && g.cover_system != nespole::gui::CoverSystem::Snes) continue;
 
         if (!needle.empty()) {
-            const auto hay = lower_str(g.title + " " + g.filename + " " + g.mapper_label);
+            const std::string fallback;
+            const std::string& hay = !g.search_key.empty() ? g.search_key : fallback;
             if (hay.find(needle) == std::string::npos) continue;
         }
         filtered_indices_.push_back(i);
@@ -626,15 +715,15 @@ void GalleryPanel::apply_filter() {
         case 0: cmp = (ga.favorite == gb.favorite) ? 0 : (ga.favorite ? -1 : 1); break;
         case 2: cmp = gui::console_badge(ga.cover_system).label.compare(
                       gui::console_badge(gb.cover_system).label); break;
-        case 3: cmp = lower_str(ga.mapper_label).compare(lower_str(gb.mapper_label)); break;
+        case 3: cmp = ascii_icmp(ga.mapper_label, gb.mapper_label); break;
         case 4: cmp = (ga.size_bytes == gb.size_bytes) ? 0 : (ga.size_bytes < gb.size_bytes ? -1 : 1); break;
         case 5: cmp = (ga.play_seconds == gb.play_seconds) ? 0 : (ga.play_seconds < gb.play_seconds ? -1 : 1); break;
-        case 6: cmp = lower_str(ga.filename).compare(lower_str(gb.filename)); break;
+        case 6: cmp = ascii_icmp(ga.filename, gb.filename); break;
         default: break;
         }
         if (cmp == 0) {
             if (ga.favorite != gb.favorite) return ga.favorite > gb.favorite;
-            cmp = lower_str(ga.title).compare(lower_str(gb.title));
+            cmp = ascii_icmp(ga.title, gb.title);
         }
         return sort_asc_ ? (cmp < 0) : (cmp > 0);
     });

@@ -32,6 +32,7 @@ struct LibraryGame {
     std::string console_tag;
     std::string region_tag;
     std::string mapper_tag;
+    std::string search_key;
     nespole::gui::CoverSystem cover_system{nespole::gui::CoverSystem::Nes};
     std::size_t size_bytes{};
     bool favorite{};
@@ -65,6 +66,7 @@ public:
     GalleryPanel(wxWindow* parent, nespole::gui::CoverLoader& cover_loader, Callbacks callbacks);
 
     void set_games(std::vector<LibraryGame> games, GalleryViewMode mode, int card_zoom);
+    void sync_registry(const RomRegistry& registry);
     void set_view_mode(GalleryViewMode mode);
     void set_inspector_visible(bool visible);
     bool inspector_visible() const { return show_inspector_; }
@@ -78,6 +80,8 @@ public:
     const std::vector<LibraryGame>& games() const { return games_; }
     const std::vector<std::size_t>& filtered_indices() const { return filtered_indices_; }
     const wxBitmap* cover_for(const std::string& key) const;
+    const wxBitmap* scaled_cover_for(const std::string& key, int max_w, int max_h) const;
+    bool has_pending_cover_requests() const { return next_cover_req_idx_ < games_.size(); }
     int card_zoom() const { return card_zoom_; }
     std::optional<std::size_t> selected_filtered_index() const { return selected_filtered_; }
 
@@ -125,7 +129,12 @@ private:
     bool sort_asc_{true};
 
     std::unordered_map<std::string, wxBitmap> covers_;
+    mutable std::unordered_map<std::string, wxBitmap> scaled_covers_;
+    mutable wxSize scaled_cover_box_{};
     std::unordered_map<std::string, bool> requested_covers_;
+    std::size_t next_cover_req_idx_{0};
+    std::string cached_insp_rom_id_;
+    bool cached_insp_has_cov_{false};
     GalleryViewMode mode_{GalleryViewMode::ListView};
     GridBadgeOptions badge_opts_{};
     bool show_inspector_{true};

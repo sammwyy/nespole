@@ -22,7 +22,7 @@ if(NESPOLE_BUILD_DESKTOP)
     set(wxBUILD_BENCHMARKS OFF CACHE BOOL "Do not build wxWidgets benchmarks" FORCE)
     set(wxBUILD_LOCALES OFF CACHE BOOL "Do not build wxWidgets translation catalogs" FORCE)
     set(wxBUILD_INSTALL OFF CACHE BOOL "Do not install wxWidgets" FORCE)
-    set(wxUSE_OPENGL OFF CACHE BOOL "The wxWidgets frontend does not use wxGLCanvas" FORCE)
+    set(wxUSE_OPENGL ON CACHE BOOL "Enable wxGLCanvas hardware-accelerated OpenGL presenter" FORCE)
     set(wxUSE_EXPAT OFF CACHE BOOL "Do not build the unused XML/expat dependency" FORCE)
     set(wxUSE_NANOSVG OFF CACHE BOOL "Do not build unused SVG support" FORCE)
     set(wxUSE_XML OFF CACHE BOOL "Do not build wxXML" FORCE)
@@ -50,8 +50,8 @@ if(NESPOLE_BUILD_DESKTOP)
         https://github.com/wxWidgets/wxWidgets/releases/download/v3.2.8/wxWidgets-3.2.8.tar.bz2
         c74784904109d7229e6894c85cfa068f1106a4a07c144afd78af41f373ee0fe6)
     nespole_desktop_dep(miniaudio
-        https://codeload.github.com/mackron/miniaudio/tar.gz/refs/tags/0.11.22
-        bcb07bfb27e6fa94d34da73ba2d5642d4940b208ec2a660dbf4e52e6b7cd492f
+        https://codeload.github.com/mackron/miniaudio/tar.gz/refs/tags/0.11.25
+        b900edcffe979816e2560a0580b9b1216d674b4f17fbadeca8f777a7f8ab0274
         SOURCE_SUBDIR unused)
     nespole_desktop_dep(stb
         https://codeload.github.com/nothings/stb/tar.gz/6b5799bae8a1fe3792691ef4b72ae26434c3e799

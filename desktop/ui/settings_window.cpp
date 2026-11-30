@@ -133,7 +133,12 @@ public:
     }
 
     void set_profile(int profile) {
-        profile_ = std::clamp(profile, 0, 7);
+        const int clamped = std::clamp(profile, 0, 7);
+        if (clamped == profile_ && !spots_.empty()) {
+            Refresh(false);
+            return;
+        }
+        profile_ = clamped;
         listening_idx_ = -1;
         wizard_mode_ = false;
         hover_idx_ = -1;
@@ -436,13 +441,14 @@ private:
             dc.DrawText(note, b.x + (b.width - ext.x) / 2, b.y + 12);
         }
 
-        wxFont cap_f = GetFont();
-        cap_f.SetPointSize(std::max(7, cap_f.GetPointSize() - 2));
-        cap_f.SetWeight(wxFONTWEIGHT_BOLD);
-
-        wxFont key_f = GetFont();
-        key_f.SetPointSize(std::max(8, key_f.GetPointSize() - 1));
-        key_f.SetWeight(wxFONTWEIGHT_BOLD);
+        if (!cap_font_.IsOk()) {
+            cap_font_ = GetFont();
+            cap_font_.SetPointSize(std::max(7, cap_font_.GetPointSize() - 2));
+            cap_font_.SetWeight(wxFONTWEIGHT_BOLD);
+            key_font_ = GetFont();
+            key_font_.SetPointSize(std::max(8, key_font_.GetPointSize() - 1));
+            key_font_.SetWeight(wxFONTWEIGHT_BOLD);
+        }
 
         for (std::size_t i = 0; i < spots_.size(); ++i) {
             const auto& sp = spots_[i];
@@ -452,7 +458,7 @@ private:
             const bool is_pressed = bound > 0 && held_keys_.contains(bound);
 
             if (!sp.cap_label.empty() && sp.cap_pos != 0) {
-                dc.SetFont(cap_f);
+                dc.SetFont(cap_font_);
                 if (sp.turbo) dc.SetTextForeground(win_fg);
                 else if (!snes && (sp.cap_label == "B" || sp.cap_label == "A")) dc.SetTextForeground(wxColour(220, 52, 52));
                 else dc.SetTextForeground(wxColour(95, 98, 106));
@@ -490,8 +496,8 @@ private:
                 dc.DrawRoundedRectangle(sp.hit, sp.turbo ? 5 : 4);
             }
 
-            dc.SetFont(key_f);
-            const wxString ktxt = is_listen ? "..." : short_key_badge(bound);
+            dc.SetFont(key_font_);
+            const wxString ktxt = is_listen ? wxString("...") : short_key_badge(bound);
             dc.SetTextForeground(*wxWHITE);
             const auto ext = dc.GetTextExtent(ktxt);
             dc.DrawText(ktxt,
@@ -508,6 +514,8 @@ private:
     int listening_idx_{-1};
     bool wizard_mode_{false};
     wxRect body_rect_{};
+    wxFont cap_font_;
+    wxFont key_font_;
     std::vector<Hotspot> spots_;
     std::unordered_set<int> held_keys_;
 };
@@ -902,7 +910,7 @@ wxPanel* SettingsWindow::build_input_page(wxWindow* parent) {
             settings_.nes_port_device[p] = sel;
             if (sel == 1) settings_.nes_port_device[1 - p] = 1;
             else if (settings_.nes_port_device[1 - p] == 1) settings_.nes_port_device[1 - p] = 0;
-            refresh_from_settings();
+            ch_nes_port_[1 - p]->SetSelection(std::clamp(settings_.nes_port_device[1 - p], 0, 8));
             notify_changed();
         });
         ch_snes_port_[p]->Bind(wxEVT_CHOICE, [this, p](wxCommandEvent&) {
@@ -1003,6 +1011,16 @@ wxPanel* SettingsWindow::build_shortcuts_page(wxWindow* parent) {
 
 void SettingsWindow::refresh_shortcuts_list() {
     if (!lv_shortcuts_) return;
+    if (lv_shortcuts_->GetItemCount() == static_cast<int>(shortcut_entries_.size())) {
+        for (std::size_t i = 0; i < shortcut_entries_.size(); ++i) {
+            const auto r = static_cast<long>(i);
+            const wxString key_str = wx_utf8(key_code_label(*shortcut_entries_[i].target));
+            if (lv_shortcuts_->GetItemText(r, 2) != key_str) {
+                lv_shortcuts_->SetItem(r, 2, key_str);
+            }
+        }
+        return;
+    }
     lv_shortcuts_->Freeze();
     lv_shortcuts_->DeleteAllItems();
     for (std::size_t i = 0; i < shortcut_entries_.size(); ++i) {
@@ -1393,11 +1411,27 @@ wxPanel* SettingsWindow::build_directories_page(wxWindow* parent) {
 
 void SettingsWindow::refresh_directories_list() {
     if (!lb_folders_) return;
-    lb_folders_->Clear();
-    for (const auto& folder : settings_.folders) {
-        lb_folders_->Append(wx_from_path(folder));
+    bool same = (lb_folders_->GetCount() == settings_.folders.size());
+    if (same) {
+        for (std::size_t i = 0; i < settings_.folders.size(); ++i) {
+            if (lb_folders_->GetString(static_cast<unsigned>(i)) != wx_from_path(settings_.folders[i])) {
+                same = false;
+                break;
+            }
+        }
     }
-    if (txt_bios_) txt_bios_->SetValue(wx_from_path(settings_.fds_bios));
+    if (!same) {
+        lb_folders_->Freeze();
+        lb_folders_->Clear();
+        for (const auto& folder : settings_.folders) {
+            lb_folders_->Append(wx_from_path(folder));
+        }
+        lb_folders_->Thaw();
+    }
+    if (txt_bios_) {
+        const wxString bios_str = wx_from_path(settings_.fds_bios);
+        if (txt_bios_->GetValue() != bios_str) txt_bios_->ChangeValue(bios_str);
+    }
 }
 
 void SettingsWindow::refresh_from_settings() {

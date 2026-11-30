@@ -39,7 +39,7 @@ HttpResponse https_get(const std::string& host, const std::string& path, std::si
 #ifdef _WIN32
     const Internet session(WinHttpOpen(L"Nespole/" NESPOLE_VERSION, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
-    if (!session || !WinHttpSetTimeouts(session.get(),3000,3000,3000,3000)) return {};
+    if (!session || !WinHttpSetTimeouts(session.get(),5000,5000,6000,6000)) return {};
     const std::wstring server(host.begin(),host.end()), target(path.begin(),path.end());
     const Internet connection(WinHttpConnect(session.get(),server.c_str(),INTERNET_DEFAULT_HTTPS_PORT,0));
     if (!connection) return {};
@@ -67,7 +67,9 @@ HttpResponse https_get(const std::string& host, const std::string& path, std::si
     Buffer buffer{response.body,limit};
     curl_easy_setopt(request.get(),CURLOPT_URL,url.c_str());
     curl_easy_setopt(request.get(),CURLOPT_USERAGENT,"Nespole/" NESPOLE_VERSION);
-    curl_easy_setopt(request.get(),CURLOPT_TIMEOUT_MS,4000L);
+    curl_easy_setopt(request.get(),CURLOPT_FOLLOWLOCATION,1L);
+    curl_easy_setopt(request.get(),CURLOPT_MAXREDIRS,5L);
+    curl_easy_setopt(request.get(),CURLOPT_TIMEOUT_MS,6000L);
     curl_easy_setopt(request.get(),CURLOPT_NOSIGNAL,1L);
     curl_easy_setopt(request.get(),CURLOPT_WRITEFUNCTION,&append);
     curl_easy_setopt(request.get(),CURLOPT_WRITEDATA,&buffer);

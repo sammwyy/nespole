@@ -340,8 +340,44 @@ inline const char* const* glyph_rows(Id id) {
     return kOpen;
 }
 
-inline wxBitmap toolbar_bitmap(Id id) {
+struct CacheState {
+    std::uint32_t fg_rgb{0xffffffffu};
+    std::array<wxBitmap, 16> bmps{};
+    wxBitmap fallback{};
+    wxIcon app_ic{};
+};
+
+inline CacheState& cache_state() {
+    static CacheState state;
+    return state;
+}
+
+inline void clear_cache() {
+    auto& st = cache_state();
+    st.fg_rgb = 0xffffffffu;
+    for (auto& b : st.bmps) b = wxBitmap();
+    st.fallback = wxBitmap();
+    st.app_ic = wxIcon();
+}
+
+inline const wxBitmap& toolbar_bitmap(Id id) {
     const wxColour fg = wxSystemSettings::GetColour(wxSYS_COLOUR_BTNTEXT);
+    const std::uint32_t fg_rgb =
+        (static_cast<std::uint32_t>(fg.Red()) << 16) |
+        (static_cast<std::uint32_t>(fg.Green()) << 8) |
+        static_cast<std::uint32_t>(fg.Blue());
+
+    auto& st = cache_state();
+    if (st.fg_rgb != fg_rgb) {
+        st.fg_rgb = fg_rgb;
+        for (auto& b : st.bmps) b = wxBitmap();
+    }
+
+    const auto idx = static_cast<std::size_t>(id);
+    if (idx < st.bmps.size() && st.bmps[idx].IsOk()) {
+        return st.bmps[idx];
+    }
+
     const auto* rows = glyph_rows(id);
     std::array<std::uint8_t, 16 * 16 * 4> rgba{};
     for (int y = 0; y < 16; ++y) {
@@ -355,10 +391,19 @@ inline wxBitmap toolbar_bitmap(Id id) {
             }
         }
     }
-    return bitmap_from_rgba(16, 16, rgba);
+    wxBitmap bmp = bitmap_from_rgba(16, 16, rgba);
+    if (idx < st.bmps.size()) {
+        st.bmps[idx] = std::move(bmp);
+        return st.bmps[idx];
+    }
+    st.fallback = std::move(bmp);
+    return st.fallback;
 }
 
-inline wxIcon app_icon() {
+inline const wxIcon& app_icon() {
+    auto& st = cache_state();
+    if (st.app_ic.IsOk()) return st.app_ic;
+
     std::array<std::uint8_t, 32 * 32 * 4> rgba{};
     auto put = [&](int x, int y, std::uint8_t r, std::uint8_t g, std::uint8_t b, std::uint8_t a = 255) {
         if (x < 0 || x >= 32 || y < 0 || y >= 32) return;
@@ -378,9 +423,8 @@ inline wxIcon app_icon() {
     rect(13, 12, 8, 2, 220, 42, 42);
     rect(8, 26, 16, 4, 90, 94, 102);
 
-    wxIcon ic;
-    ic.CopyFromBitmap(bitmap_from_rgba(32, 32, rgba));
-    return ic;
+    st.app_ic.CopyFromBitmap(bitmap_from_rgba(32, 32, rgba));
+    return st.app_ic;
 }
 
 }

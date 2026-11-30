@@ -424,21 +424,26 @@ TasPlayerWindow::TasPlayerWindow(wxWindow* parent, Bridge bridge)
 
 void TasPlayerWindow::refresh_view() {
     const auto* pb = bridge_.current_playback ? bridge_.current_playback() : nullptr;
-    btn_play_pause_->SetLabel((bridge_.is_paused && bridge_.is_paused()) ? "Resume" : "Pause");
+    const wxString want_btn = (bridge_.is_paused && bridge_.is_paused()) ? "Resume" : "Pause";
+    if (btn_play_pause_->GetLabel() != want_btn) btn_play_pause_->SetLabel(want_btn);
     if (!pb) {
-        lbl_movie_info_->SetLabel("No TAS movie active (open a ROM first, then load .fm2 / .bk2)");
-        lbl_inputs_->SetLabel("Frame: -- / --");
-        gauge_progress_->SetValue(0);
+        const wxString idle_msg = "No TAS movie active (open a ROM first, then load .fm2 / .bk2)";
+        if (lbl_movie_info_->GetLabel() != idle_msg) {
+            lbl_movie_info_->SetLabel(idle_msg);
+            lbl_inputs_->SetLabel("Frame: -- / --");
+            gauge_progress_->SetValue(0);
+        }
         return;
     }
 
     const auto pos = pb->position();
     const auto total = std::max<std::size_t>(1, pb->movie().frame_count());
     const int permille = static_cast<int>(std::min<std::size_t>(1000, (pos * 1000) / total));
-    gauge_progress_->SetValue(permille);
-    lbl_movie_info_->SetLabel(wxString::Format("%s TAS Movie  |  %s",
+    if (gauge_progress_->GetValue() != permille) gauge_progress_->SetValue(permille);
+    const wxString info_str = wxString::Format("%s TAS Movie  |  %s",
         pb->movie().is_snes() ? "BK2 (SNES)" : "FM2 (NES)",
-        pb->finished() ? "Finished" : "Playing"));
+        pb->finished() ? "Finished" : "Playing");
+    if (lbl_movie_info_->GetLabel() != info_str) lbl_movie_info_->SetLabel(info_str);
 
     std::uint16_t b0 = 0, b1 = 0;
     if (pos > 0 && pos <= pb->movie().frame_count()) {
@@ -824,13 +829,17 @@ CartridgePeripheralsWindow::CartridgePeripheralsWindow(wxWindow* parent, Bridge 
 }
 
 void CartridgePeripheralsWindow::refresh_view() {
-    if (bridge_.keyboard_passthrough) cb_kbd_pass_->SetValue(bridge_.keyboard_passthrough());
+    if (bridge_.keyboard_passthrough) {
+        const bool kp = bridge_.keyboard_passthrough();
+        if (cb_kbd_pass_->GetValue() != kp) cb_kbd_pass_->SetValue(kp);
+    }
 
     auto* sys = bridge_.system ? bridge_.system() : nullptr;
     auto* nes_sys = dynamic_cast<nes::Nes*>(sys);
     if (!nes_sys) {
-        lbl_detected_->SetLabel(sys ? "SNES active (select SNES Joypad / Mouse / Super Scope in Controllers)."
-                                    : "No cartridge loaded.");
+        const wxString msg = sys ? "SNES active (select SNES Joypad / Mouse / Super Scope in Controllers)."
+                                 : "No cartridge loaded.";
+        if (lbl_detected_->GetLabel() != msg) lbl_detected_->SetLabel(msg);
         btn_scan_barcode_->Enable(false);
         btn_insert_sub_->Enable(false);
         btn_eject_sub_->Enable(false);
@@ -843,16 +852,15 @@ void CartridgePeripheralsWindow::refresh_view() {
                       nes::PeripheralKind::Display, nes::PeripheralKind::Tape}) {
         if (const auto* p = nes_sys->peripheral(kind)) found.emplace_back(p->name());
     }
-    if (found.empty()) {
-        lbl_detected_->SetLabel("Standard NES/Famicom board (no special on-cartridge peripheral).");
-    } else {
-        wxString list = "Active on-cartridge hardware: ";
+    wxString det_txt = "Standard NES/Famicom board (no special on-cartridge peripheral).";
+    if (!found.empty()) {
+        det_txt = "Active on-cartridge hardware: ";
         for (std::size_t i = 0; i < found.size(); ++i) {
-            if (i > 0) list += ", ";
-            list += wx_utf8(found[i]);
+            if (i > 0) det_txt += ", ";
+            det_txt += wx_utf8(found[i]);
         }
-        lbl_detected_->SetLabel(list);
     }
+    if (lbl_detected_->GetLabel() != det_txt) lbl_detected_->SetLabel(det_txt);
 
     btn_scan_barcode_->Enable(nes_sys->peripheral(nes::PeripheralKind::BarcodeReader) != nullptr);
     const bool has_sub = nes_sys->peripheral(nes::PeripheralKind::SubCartridge) != nullptr;
@@ -870,10 +878,11 @@ void CartridgePeripheralsWindow::refresh_view() {
     cb_tape_in_->Enable(tape != nullptr);
 
     const auto leds = nes_sys->cartridge_leds();
-    lbl_tape_leds_->SetLabel(wxString::Format("Cartridge LEDs: [ %c %c %c %c ]   Tape Out: %d",
+    const wxString led_str = wxString::Format("Cartridge LEDs: [ %c %c %c %c ]   Tape Out: %d",
         (leds & 1) ? '*' : '.', (leds & 2) ? '*' : '.',
         (leds & 4) ? '*' : '.', (leds & 8) ? '*' : '.',
-        tape ? int(tape->output()) : 0));
+        tape ? int(tape->output()) : 0);
+    if (lbl_tape_leds_->GetLabel() != led_str) lbl_tape_leds_->SetLabel(led_str);
 
     if (const auto* lcd = dynamic_cast<const nes::CartridgeDisplay*>(nes_sys->peripheral(nes::PeripheralKind::Display))) {
         const int lw = static_cast<int>(lcd->width());

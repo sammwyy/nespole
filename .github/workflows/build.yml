@@ -29,7 +29,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y ninja-build pkg-config libgtk-3-dev libpcre2-dev zlib1g-dev libjpeg-dev libpng-dev libtiff-dev libcurl4-openssl-dev
+          sudo apt-get install -y ninja-build pkg-config libgtk-3-dev libgl-dev libegl-dev libwayland-dev libpcre2-dev zlib1g-dev libjpeg-dev libpng-dev libtiff-dev libcurl4-openssl-dev
       - name: Download pinned AccuracyCoin ROM
         shell: bash
         run: |

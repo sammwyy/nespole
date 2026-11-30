@@ -15,10 +15,15 @@ struct Audio::Device {
     std::array<std::array<float,2>, capacity> ring{};
     std::atomic<std::uint64_t> read{}, write{}, discard{};
     std::atomic<float> gain{1.f}, speed{1.f};
-    bool have_context{}, ready{}, primed{};
+    bool prefer_null{}, open_attempted{}, have_context{}, ready{}, primed{};
     float fraction{}, rate_adjust{};
     std::array<float,2> level{};
 
+    void ensure_open() {
+        if (open_attempted) return;
+        open_attempted = true;
+        if (!open(prefer_null) && !prefer_null) open(true);
+    }
     void close() {
         if (ready) ma_device_uninit(&device);
         if (have_context) ma_context_uninit(&context);
@@ -75,12 +80,13 @@ struct Audio::Device {
 };
 
 Audio::Audio(bool null_device) : device_(std::make_unique<Device>()) {
-    if (!device_->open(null_device) && !null_device) device_->open(true);
+    device_->prefer_null = null_device;
 }
 Audio::~Audio() = default;
 
 void Audio::push(std::span<const float> samples, unsigned channels) {
     auto& d = *device_;
+    d.ensure_open();
     if (!d.ready) return;
     const auto r = d.read.load(std::memory_order_acquire);
     auto w = d.write.load(std::memory_order_relaxed);
@@ -92,6 +98,7 @@ void Audio::push(std::span<const float> samples, unsigned channels) {
 }
 void Audio::flush() { device_->discard.store(device_->write.load(), std::memory_order_release); }
 void Audio::control(float volume, float speed, unsigned sample_rate) {
+    device_->ensure_open();
     device_->gain.store(volume, std::memory_order_relaxed);
     device_->speed.store(speed * sample_rate / 48000.f, std::memory_order_relaxed);
 }
@@ -100,6 +107,7 @@ float Audio::fill() const {
     return float(device_->write.load(std::memory_order_acquire) - r) / Device::capacity;
 }
 const char* Audio::backend() const {
+    if (!device_->open_attempted) return device_->prefer_null ? "null" : "Auto";
     return device_->ready ? ma_get_backend_name(device_->context.backend) : "Unavailable";
 }
 }
