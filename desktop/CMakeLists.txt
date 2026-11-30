@@ -115,4 +115,12 @@ if(BUILD_TESTING)
         "-DFIXTURES=${PROJECT_BINARY_DIR}/fds-fixtures"
         -P "${PROJECT_SOURCE_DIR}/tests/fds-cli.cmake")
     set_tests_properties(fds-cli PROPERTIES FIXTURES_REQUIRED fds-files)
+
+    set(NESPOLE_ACCURACYCOIN_ROM "" CACHE FILEPATH "Optional AccuracyCoin ROM for CTest")
+    if(NESPOLE_ACCURACYCOIN_ROM)
+        add_test(NAME accuracycoin COMMAND nespole accuracycoin "${NESPOLE_ACCURACYCOIN_ROM}"
+            --png "${PROJECT_BINARY_DIR}/accuracycoin.png")
+    endif()
 endif()
+
+include("${PROJECT_SOURCE_DIR}/cmake/ReleasePackaging.cmake")
