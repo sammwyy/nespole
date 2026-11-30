@@ -537,7 +537,7 @@ void Nes::tick_ppu(bool sample_nmi) {
 
 void Nes::finish_cycle(std::uint16_t address, std::optional<CpuBusWrite> write) {
     if (model_ == ConsoleModel::NES_PAL) {
-        pal_subcycle_ += write ? 7 : 9;
+        pal_subcycle_ += 5;
         while (pal_subcycle_ >= 5) {
             pal_subcycle_ -= 5;
             tick_ppu(pal_subcycle_ < 5);
@@ -567,7 +567,7 @@ void Nes::finish_cycle(std::uint16_t address, std::optional<CpuBusWrite> write) 
 
 std::uint8_t Nes::bus_read(std::uint16_t a, BusSource source, std::uint16_t halted) {
     if (model_ == ConsoleModel::NES_PAL) {
-        pal_subcycle_ += 7;
+        pal_subcycle_ += 11;
         while (pal_subcycle_ >= 5) {
             pal_subcycle_ -= 5;
             tick_ppu();
@@ -589,7 +589,8 @@ std::uint8_t Nes::bus_read(std::uint16_t a, BusSource source, std::uint16_t halt
     else if (a < 0x4000) {
         data_bus_ = ppu_.read(extended_ppu ? 0 : a & 7);
         if (a == 0x2002) cart_.ppu_status_read(data_bus_);
-        if (!extended_ppu && ppu_.scanline == ppu_.vblank_line() && ppu_.dot <= 3 && (a & 7) == 2)
+        const int suppress_limit = model_ == ConsoleModel::NES_PAL ? 4 : 3;
+        if (!extended_ppu && ppu_.scanline == ppu_.vblank_line() && ppu_.dot <= suppress_limit && (a & 7) == 2)
             nmi_pending_ = false;
     } else if (dual_.shared_wram && a >= 0x6000 && a < 0x8000) {
         cart_data = dual_.wram_access ? CpuBusValue{(*dual_.shared_wram)[a & 0x7ff], 0xff} : CpuBusValue{};
@@ -632,7 +633,7 @@ std::uint8_t Nes::bus_read(std::uint16_t a, BusSource source, std::uint16_t halt
 
 void Nes::bus_write(std::uint16_t a, std::uint8_t value) {
     if (model_ == ConsoleModel::NES_PAL) {
-        pal_subcycle_ += 9;
+        pal_subcycle_ += 11;
         while (pal_subcycle_ >= 5) {
             pal_subcycle_ -= 5;
             tick_ppu();

@@ -36,6 +36,8 @@ private:
     int vblank_line() const { return dendy_ ? 291 : 241; }
     int pre_render() const { return (pal_ || dendy_) ? 311 : 261; }
     bool render_line() const { return scanline < 240 || scanline == pre_render(); }
+    bool pal_oam_refresh() const { return pal_ && scanline >= vblank_line() + 24 && scanline < pre_render(); }
+    bool oam_busy() const { return (rendering() && render_line()) || pal_oam_refresh(); }
     unsigned palette_index(unsigned address) const;
     unsigned vram_bus_address() const { return (vram_address_ & 0x3f00) | address_latch_; }
     void video_bus_event(Cartridge& cart, unsigned addr, PpuBusPhase phase, PpuFetch fetch);

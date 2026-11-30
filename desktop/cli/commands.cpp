@@ -216,13 +216,14 @@ std::optional<Options> parse_headless_options(std::span<const fs::path> args) {
             if (!number(utf8(arg), v) || v > 3) return {};
             o.quirks.ppu_phase = static_cast<std::uint8_t>(v);
         } else if (flag == "--model" && o.command == "run") {
+            const auto v = lower_ascii(utf8(arg));
             o.explicit_model = true;
-            if (arg == "auto") o.explicit_model = false;
-            else if (arg == "famicom") o.model = nespole::ConsoleModel::Famicom;
-            else if (arg == "pal") o.model = nespole::ConsoleModel::NES_PAL;
-            else if (arg == "dendy") o.model = nespole::ConsoleModel::Dendy;
-            else if (arg != "nes") return {};
-            else o.model = nespole::ConsoleModel::NES_NTSC;
+            if (v == "auto") o.explicit_model = false;
+            else if (v == "famicom" || v == "fc") o.model = nespole::ConsoleModel::Famicom;
+            else if (v == "pal") o.model = nespole::ConsoleModel::NES_PAL;
+            else if (v == "dendy") o.model = nespole::ConsoleModel::Dendy;
+            else if (v == "nes" || v == "ntsc") o.model = nespole::ConsoleModel::NES_NTSC;
+            else return {};
         } else return {};
     }
     if ((o.command == "run" && !o.frames && o.movie.empty()) ||

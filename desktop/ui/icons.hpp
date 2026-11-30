@@ -360,7 +360,7 @@ inline void clear_cache() {
     st.app_ic = wxIcon();
 }
 
-inline const wxBitmap& toolbar_bitmap(Id id) {
+inline wxBitmap toolbar_bitmap(Id id) {
     const wxColour fg = wxSystemSettings::GetColour(wxSYS_COLOUR_BTNTEXT);
     const std::uint32_t fg_rgb =
         (static_cast<std::uint32_t>(fg.Red()) << 16) |

@@ -1340,6 +1340,15 @@ void test_pal_timing_and_state() {
     pal.run_frame();
     require(pal.load_state(saved, error) && pal.debug_state().cycles == c2, "PAL save state round-trips cleanly");
 
+    while (pal.debug_state().scanline != 245) pal.step(Step::Scanline);
+    MapperBusTestAccess::write(pal, 0x2003, 0x10);
+    MapperBusTestAccess::write(pal, 0x2004, 0x77);
+    require(pal.debug_read(MemorySpace::Oam, 0x10) == 0x77, "RP2C07 allows OAM writes during early VBlank");
+    while (pal.debug_state().scanline != 270) pal.step(Step::Scanline);
+    MapperBusTestAccess::write(pal, 0x2003, 0x10);
+    MapperBusTestAccess::write(pal, 0x2004, 0x22);
+    require(pal.debug_read(MemorySpace::Oam, 0x10) == 0x77, "RP2C07 forced OAM refresh blocks late VBlank OAM writes");
+
     // Dendy hybrid model (312 scanlines, 15:5 = 3.0 dots/cycle, VBlank on scanline 291)
     Nes dendy(ConsoleModel::Dendy);
     require(dendy.load_rom(cartridge(), error), "Dendy NES loads cartridge");

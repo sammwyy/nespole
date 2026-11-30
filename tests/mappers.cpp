@@ -737,6 +737,13 @@ void nrom() {
             family_basic.nes.debug_write(MemorySpace::Cpu, 0x6000, 0x37) &&
             family_basic.cpu(0x6800) == 0x37 && family_basic.cpu(0x7000) == 0x37,
             "NROM-256 keeps both PRG halves and mirrors Family BASIC's declared 2 KiB of NVRAM");
+    auto nrom368_img = make_rom({.prg_size = 0xc000});
+    nrom368_img.bytes[16 + 0x0800] = 0xa5;
+    nrom368_img.bytes[16 + 0xbfff] = 0x5a;
+    Runner nrom368(nrom368_img.bytes);
+    require(nespole::nes::MapperBusTestAccess::cartridge(nrom368.nes).peek_cpu(0x47ff).mask == 0 &&
+            nrom368.cpu(0x4800) == 0xa5 && nrom368.cpu(0xffff) == 0x5a,
+            "NROM-368 maps 46 KiB of PRG-ROM at $4800-$FFFF and leaves $4020-$47FF unmapped");
 }
 
 void mmc1() {

@@ -9,6 +9,11 @@ function(run_ok)
     message(STATUS "${output}")
 endfunction()
 
+set(ENV{XDG_CONFIG_HOME} "${FIXTURES}/empty-config")
+set(ENV{APPDATA} "${FIXTURES}/empty-config")
+file(REMOVE_RECURSE "${FIXTURES}/empty-config")
+file(MAKE_DIRECTORY "${FIXTURES}/empty-config")
+
 # Missing BIOS fails cleanly when no explicit BIOS is given and config dir has none
 execute_process(COMMAND "${CLI}" run game.fds --frames 2
     WORKING_DIRECTORY "${FIXTURES}"

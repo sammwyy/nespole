@@ -15,6 +15,16 @@ constexpr std::array<std::uint32_t, 64> colors{
     0xffffff,0xb6e1ff,0xced1ff,0xe9c3ff,0xffbcff,0xffbdf4,0xffc6c3,0xffd59a,
     0xe9e681,0xcef481,0xb6fb9a,0xa9fac3,0xa9f0f4,0xb8b8b8,0x000000,0x000000
 };
+constexpr std::array<std::uint32_t, 64> colors_pal{
+    0x626262,0x002492,0x1912a7,0x44009d,0x67006e,0x730028,0x6a0d00,0x4f2700,
+    0x274000,0x005200,0x005800,0x004f22,0x003c6c,0x000000,0x000000,0x000000,
+    0xababab,0x1559d9,0x423bef,0x7c20e2,0xac14b6,0xbf1c5d,0xb63306,0x915400,
+    0x5c7600,0x219000,0x009900,0x008f3d,0x00769e,0x000000,0x000000,0x000000,
+    0xffffff,0x5cb3ff,0x8b92ff,0xc874ff,0xf966ff,0xff6bc4,0xff8161,0xeea214,
+    0xb7c500,0x7ae200,0x47ee1c,0x2ce878,0x31d1df,0x4e4e4e,0x000000,0x000000,
+    0xffffff,0xbbe3ff,0xd0d6ff,0xe9c9ff,0xfcc3ff,0xffc5e8,0xffcdbf,0xfada9e,
+    0xe4e889,0xcbf38a,0xb6f89d,0xabf6c3,0xadeef0,0xb8b8b8,0x000000,0x000000
+};
 std::uint8_t reverse_bits(unsigned n) {
     n = ((n & 0x55) << 1) | ((n >> 1) & 0x55);
     n = ((n & 0x33) << 2) | ((n >> 2) & 0x33);
@@ -35,7 +45,8 @@ void Ppu::power() {
     for (std::size_t i = 3; i < pixels.size(); i += 4) pixels[i] = 255;
 }
 std::uint32_t Ppu::rgb(std::uint8_t index) const {
-    return (profile_.palette ? *profile_.palette : colors)[index & 63];
+    const auto& table = profile_.palette ? *profile_.palette : ((pal_ || dendy_) ? colors_pal : colors);
+    return table[index & 63];
 }
 void Ppu::reset() {
     ctrl_ = mask_ = pending_mask_ = buffer_ = 0;
@@ -120,7 +131,7 @@ void Ppu::drive_bus(std::uint8_t v, unsigned bits) {
 }
 std::uint8_t Ppu::peek(unsigned reg) const {
     if (reg == 2) return (((status_ & 0xe0) | (bus_ & 31)) & ~profile_.status_mask) | profile_.status_id;
-    if (reg == 4) return rendering() && render_line() ? oam_bus_ : oam_[oamaddr_];
+    if (reg == 4) return oam_busy() ? oam_bus_ : oam_[oamaddr_];
     if (reg == 7) {
         const auto address = rendering() && render_line() ? vram_address_ : v_;
         if ((address & 0x3f00) == 0x3f00)
@@ -142,7 +153,7 @@ void Ppu::touch_oam(unsigned addr) {
 }
 
 std::uint8_t Ppu::read(unsigned reg) {
-    if (reg == 4 && !(rendering() && render_line())) touch_oam(oamaddr_);
+    if (reg == 4 && !oam_busy()) touch_oam(oamaddr_);
     auto value = peek(reg);
     switch (reg) {
     case 2:
@@ -190,7 +201,7 @@ void Ppu::write(Cartridge& cart, unsigned reg, std::uint8_t value) {
         break;
     case 3: oamaddr_ = value; break;
     case 4:
-        if (rendering() && render_line()) oamaddr_ = (oamaddr_ + 4) & 0xfc;
+        if (oam_busy()) oamaddr_ = (oamaddr_ + 4) & 0xfc;
         else {
             touch_oam(oamaddr_);
             oam_[oamaddr_] = (oamaddr_ & 3) == 2 ? value & 0xe3 : value;
@@ -387,7 +398,7 @@ void Ppu::tick(Cartridge& cart) {
     ++dots;
     if (dots == overflow_dot_) { status_ |= 0x20; overflow_dot_ = 0; }
     if (dots == mask_update_) {
-        if (rendering() && !(pending_mask_ & 0x18) && render_line())
+        if (!pal_ && rendering() && !(pending_mask_ & 0x18) && render_line())
             corrupt_row_ = secondary_address();
         mask_ = pending_mask_;
     } else if (corrupt_row_ >= 0 && rendering() && render_line()) {
@@ -422,6 +433,22 @@ void Ppu::tick(Cartridge& cart) {
         skipped_dot_ = false;
     }
     const bool fetch = rendering() && render_line();
+    if (pal_oam_refresh()) {
+        if (dot >= 1 && dot <= 64) {
+            oam_bus_ = 0xff;
+            if (!(dot & 1)) secondary_[(dot >> 1) - 1] = 0xff;
+        } else if (dot >= 65 && dot <= 256) {
+            if (dot & 1) {
+                touch_oam(oamaddr_);
+                oam_bus_ = oam_[oamaddr_];
+            } else {
+                oamaddr_ = (oamaddr_ + 4) & 0xff;
+            }
+        } else if (dot >= 257 && dot <= 320) {
+            oamaddr_ = 0;
+            oam_bus_ = secondary_[((dot - 257) >> 1) & 31];
+        }
+    }
     const bool shorten_frame = !pal_ && !dendy_ && !profile_.rgb_timing && odd_ && rendering();
     if (fetch) {
         if (scanline < 240 && dot >= 1 && dot <= 256) eval_sprite();
