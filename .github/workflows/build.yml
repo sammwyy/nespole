@@ -43,7 +43,14 @@ jobs:
           ./scripts/build.sh "${{ matrix.target }}" -DBUILD_SHARED_LIBS=OFF "-DNESPOLE_ACCURACYCOIN_ROM=${GITHUB_WORKSPACE}/AccuracyCoin.nes"
       - name: Test on Windows
         if: runner.os == 'Windows'
-        run: ctest --test-dir build/windows -C Release --output-on-failure
+        shell: bash
+        run: |
+          ctest --test-dir build/windows -C Release --output-on-failure
+          if objdump -p build/windows/nespole.exe | grep -Eiq 'DLL Name:.*(libstdc|libgcc|libwinpthread)'; then
+            echo "Unexpected MinGW runtime DLL dependency in nespole.exe" >&2
+            objdump -p build/windows/nespole.exe | grep -i 'DLL Name:' >&2
+            exit 1
+          fi
       - name: Stage release files
         run: cmake --install "build/${{ matrix.target }}" --config Release --prefix stage
       - name: Upload binaries

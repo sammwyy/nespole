@@ -15,22 +15,22 @@ jobs:
         include:
           - runner: ubuntu-22.04
             target: linux
-            extension: tar.gz
           - runner: windows-latest
             target: windows
-            extension: zip
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - name: Verify release tag
+      - name: Sync VERSION from release tag
         shell: bash
         run: |
           set -euo pipefail
-          version=$(tr -d '\r' < VERSION)
-          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ || "$GITHUB_REF_NAME" != "v$version" ]]; then
-            echo "Expected release tag v$version, got $GITHUB_REF_NAME" >&2
+          tag="${GITHUB_REF_NAME}"
+          version="${tag#v}"
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Expected semantic version tag vMAJOR.MINOR.PATCH, got $tag" >&2
             exit 1
           fi
+          printf '%s\n' "$version" > VERSION
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: |
@@ -43,22 +43,21 @@ jobs:
           if [[ "$RUNNER_OS" == Windows ]]; then
             ctest --test-dir build/windows -C Release --output-on-failure
           fi
-      - name: Package
+      - name: Package release asset
         shell: bash
-        env:
-          ARCHIVE: nespole-${{ github.ref_name }}-${{ matrix.target }}-x86_64.${{ matrix.extension }}
         run: |
           set -euo pipefail
-          cmake --install "build/${{ matrix.target }}" --config Release --prefix "$PWD/stage"
+          mkdir -p out
           if [[ "$RUNNER_OS" == Windows ]]; then
-            (cd stage && cmake -E tar cf "../$ARCHIVE" --format=zip -- .)
+            cp build/windows/nespole.exe "out/nespole-${GITHUB_REF_NAME}-windows-x86_64.exe"
           else
-            tar -czf "$ARCHIVE" -C stage .
+            cmake --install build/linux --config Release --prefix "$PWD/stage"
+            tar -czf "out/nespole-${GITHUB_REF_NAME}-linux-x86_64.tar.gz" -C stage .
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.target }}
-          path: nespole-${{ github.ref_name }}-${{ matrix.target }}-x86_64.${{ matrix.extension }}
+          name: release-${{ matrix.target }}
+          path: out/*
           if-no-files-found: error
 
   publish:
@@ -75,6 +74,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
-            "dist/nespole-$GITHUB_REF_NAME-windows-x86_64.zip" \
-            "dist/nespole-$GITHUB_REF_NAME-linux-x86_64.tar.gz"
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --clobber \
+              "dist/nespole-$GITHUB_REF_NAME-windows-x86_64.exe" \
+              "dist/nespole-$GITHUB_REF_NAME-linux-x86_64.tar.gz"
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+              "dist/nespole-$GITHUB_REF_NAME-windows-x86_64.exe" \
+              "dist/nespole-$GITHUB_REF_NAME-linux-x86_64.tar.gz"
+          fi

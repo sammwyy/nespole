@@ -70,7 +70,7 @@ std::optional<std::string> newer_version(std::string_view current, std::string_v
 }
 
 std::optional<std::string> check_latest_release() {
-    const auto response = https_get("api.github.com","/repos/sammwy-ttv/nespole/releases/latest",max_response);
+    const auto response = https_get("api.github.com","/repos/sammwyy/nespole/releases/latest",max_response);
     if (response.status != 200) return {};
     const auto json = nlohmann::json::parse(response.body, nullptr, false);
     if (!json.is_object()) return {};
