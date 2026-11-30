@@ -491,7 +491,7 @@ private:
             }
 
             dc.SetFont(key_f);
-            const wxString ktxt = is_listen ? "..." : short_key_badge(bound);
+            const wxString ktxt = is_listen ? wxString("...") : short_key_badge(bound);
             dc.SetTextForeground(*wxWHITE);
             const auto ext = dc.GetTextExtent(ktxt);
             dc.DrawText(ktxt,

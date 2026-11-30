@@ -1915,7 +1915,7 @@ bool MainFrame::load_state_from_file(const fs::path& file) {
     const auto bytes = read_file_bytes(file, 64 * 1024 * 1024);
     std::string err;
     if (bytes.empty() || !system_->load_state(bytes, err)) {
-        report_error(bytes.empty() ? "Unreadable state file" : wx_utf8(err));
+        report_error(bytes.empty() ? wxString("Unreadable state file") : wx_utf8(err));
         return false;
     }
     frame_accum_ = 0;
