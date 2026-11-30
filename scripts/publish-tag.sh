@@ -18,7 +18,7 @@ for arg in "$@"; do
 done
 
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
-[[ $(git symbolic-ref --quiet --short HEAD || true) == main ]] || fail "Switch to main before publishing."
+[[ $(git symbolic-ref --quiet --short HEAD || true) == stable ]] || fail "Switch to stable before publishing."
 [[ -z $(git status --porcelain) ]] || fail "Commit or remove working tree changes before publishing."
 
 semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
@@ -63,7 +63,7 @@ if $dry_run; then
     if [[ "$version" != "$current" ]]; then
         printf 'Would update VERSION from %s to %s and commit it.\n' "$current" "$version"
     fi
-    printf 'Would create annotated tag %s and push main and %s to origin.\n' "$tag" "$tag"
+    printf 'Would create annotated tag %s and push stable and %s to origin.\n' "$tag" "$tag"
     exit 0
 fi
 
@@ -73,4 +73,4 @@ if [[ "$version" != "$current" ]]; then
     git commit -m "Release $tag" -- VERSION
 fi
 git tag --annotate "$tag" --message "Release $tag"
-git push --atomic origin refs/heads/main "$ref"
+git push --atomic origin refs/heads/stable "$ref"
