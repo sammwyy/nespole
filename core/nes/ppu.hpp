@@ -13,6 +13,7 @@ enum class PpuFetch;
 
 class Ppu {
 public:
+    Ppu() { rebuild_color_lut(); }
     void power();
     void reset();
     void tick(Cartridge& cart);
@@ -54,11 +55,13 @@ private:
     void touch_oam(unsigned addr);
     void eval_sprite();
     void fetch_sprite(Cartridge& cart);
+    void rebuild_color_lut();
     void shade_pixel(unsigned x, std::uint8_t entry, std::uint8_t mask);
     void draw_pixel();
 
     struct Sprite { std::uint8_t x{}, attr{}, lo{}, hi{}, index{0xff}; };
 
+    std::array<std::uint32_t, 512> rgba_lut_{};
     std::array<std::uint8_t, 2048> ciram_{};
     std::array<std::uint8_t, 32> palette_{};
     std::array<std::uint8_t, 2> dac_pipe_{};
@@ -68,6 +71,7 @@ private:
     std::array<std::uint8_t, 8> secondary_index_{};
     std::array<Sprite, 8> sprites_{};
     std::array<std::uint64_t, 8> decay_{};
+    std::uint8_t sprite_valid_mask_{};
     std::uint8_t ctrl_{}, mask_{}, pending_mask_{}, status_{}, oamaddr_{}, bus_{}, buffer_{}, oam_bus_{};
     std::uint8_t tile_{}, attr_{}, lo_{}, hi_{}, sprite_y_{}, sprite_tile_{}, sprite_attr_{};
     std::uint8_t address_latch_{}, vram_data_{}, read_pipeline_{}, pending_data_write_{};

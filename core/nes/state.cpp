@@ -81,6 +81,12 @@ void StateArchive::payload(Nes& n, Layout layout) {
     fields(p.pixels, p.frames, p.dots, p.scanline, p.dot, p.ciram_, cart_vram,
            p.palette_, p.oam_, p.secondary_, p.secondary_index_, p.decay_);
     for (auto& s : p.sprites_) fields(s.x, s.attr, s.lo, s.hi, s.index);
+    if (!output) {
+        p.sprite_valid_mask_ = 0;
+        for (unsigned i = 0; i < p.sprites_.size(); ++i)
+            if (p.sprites_[i].index != 0xff) p.sprite_valid_mask_ |= static_cast<std::uint8_t>(1u << i);
+        p.rebuild_color_lut();
+    }
     fields(p.ctrl_, p.mask_, p.pending_mask_, p.status_, p.oamaddr_, p.bus_, p.buffer_, p.oam_bus_,
            p.tile_, p.attr_, p.lo_, p.hi_, p.sprite_y_, p.sprite_tile_, p.sprite_attr_, p.v_, p.t_,
            p.bg_lo_, p.bg_hi_, p.at_lo_, p.at_hi_, p.fine_x_, p.eval_n_, p.eval_m_, p.eval_count_,

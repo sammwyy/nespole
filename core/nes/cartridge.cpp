@@ -4,6 +4,7 @@
 #include "nes/mapper_registry.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <utility>
 
 namespace nespole::nes {
@@ -11,18 +12,22 @@ namespace {
 constexpr std::array work_ram{MemoryRegion::PrgNvram, MemoryRegion::PrgRam, MemoryRegion::TrainerRam};
 constexpr std::array pattern_ram{MemoryRegion::ChrRam, MemoryRegion::ChrNvram, MemoryRegion::ChrCompatRam};
 
+inline std::size_t fast_mod(std::size_t offset, std::size_t size) {
+    return std::has_single_bit(size) ? (offset & (size - 1)) : (offset % size);
+}
+
 template<std::size_t N>
 MemoryMapping mirrored(const CartridgeMemory& memory, const std::array<MemoryRegion, N>& regions,
                        std::size_t offset, MemoryAccess access) {
     if constexpr (N == 1) {
         const auto size = memory.bytes(regions.front()).size();
-        return size ? MemoryMapping{regions.front(), offset % size, access} : MemoryMapping{};
+        return size ? MemoryMapping{regions.front(), fast_mod(offset, size), access} : MemoryMapping{};
     } else {
         std::array<std::size_t, N> sizes{};
         std::size_t total{};
         for (std::size_t i = 0; i < N; ++i) total += sizes[i] = memory.bytes(regions[i]).size();
         if (!total) return {};
-        offset %= total;
+        offset = fast_mod(offset, total);
         for (std::size_t i = 0; i < N; ++i) {
             if (offset < sizes[i]) return {regions[i], offset, access};
             offset -= sizes[i];

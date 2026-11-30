@@ -18,16 +18,7 @@ std::uint64_t checksum(std::span<const std::uint8_t> bytes, std::uint64_t hash =
 }
 }
 
-MemoryMapping BankWindow::map(std::size_t address) const {
-    if (address < start || address - start >= size || !bank_size) return {};
-    const auto offset = (address - start) % bank_size;
-    if (bank > (std::numeric_limits<std::size_t>::max() - offset) / bank_size) return {};
-    return {region, bank * bank_size + offset, access};
-}
-
-std::span<const std::uint8_t> CartridgeMemory::bytes(MemoryRegion region) const {
-    const auto index = static_cast<std::size_t>(region);
-    if (index < storage_.size()) return storage_[index];
+std::span<const std::uint8_t> CartridgeMemory::board_bytes(MemoryRegion region) const {
     const auto it = board_.find(region);
     return it == board_.end() ? std::span<const std::uint8_t>{} : std::span<const std::uint8_t>(it->second.bytes);
 }
@@ -49,14 +40,6 @@ bool CartridgeMemory::add_board_region(MemoryRegion id, std::size_t size, bool p
         board_.contains(id)) return false;
     board_.emplace(id, BoardRegion{std::vector<std::uint8_t>(size), persistent});
     return true;
-}
-
-std::optional<std::uint8_t> CartridgeMemory::read(MemoryMapping mapping, std::span<const std::uint8_t> ciram) const {
-    if (mapping.access != MemoryAccess::Read && mapping.access != MemoryAccess::ReadWrite) return std::nullopt;
-    if (mapping.region == MemoryRegion::Fill) return static_cast<std::uint8_t>(mapping.offset);
-    const auto source = mapping.region == MemoryRegion::Ciram ? ciram : bytes(mapping.region);
-    if (mapping.offset < source.size()) return source[mapping.offset];
-    return std::nullopt;
 }
 
 bool CartridgeMemory::write(MemoryMapping mapping, std::uint8_t value, std::span<std::uint8_t> ciram) {

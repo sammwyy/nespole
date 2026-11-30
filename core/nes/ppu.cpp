@@ -2,6 +2,8 @@
 #include "nes/cartridge.hpp"
 
 #include <algorithm>
+#include <bit>
+#include <cstring>
 
 namespace nespole::nes {
 namespace {
@@ -42,7 +44,27 @@ void Ppu::power() {
     oam_decay_ = decay;
     scroll_glitch_2000_ = g2000;
     scanline = pre_render();
+    rebuild_color_lut();
     for (std::size_t i = 3; i < pixels.size(); i += 4) pixels[i] = 255;
+}
+void Ppu::rebuild_color_lut() {
+    for (unsigned emp_raw = 0; emp_raw < 8; ++emp_raw) {
+        unsigned emphasis = emp_raw;
+        if (pal_ || dendy_) emphasis = (emphasis & 4) | ((emphasis & 1) << 1) | ((emphasis & 2) >> 1);
+        for (unsigned idx = 0; idx < 64; ++idx) {
+            const auto color = rgb(static_cast<std::uint8_t>(idx));
+            std::uint8_t px[4]{0, 0, 0, 255};
+            for (unsigned c = 0; c < 3; ++c) {
+                const auto level = (color >> (16 - c * 8)) & 255;
+                px[c] = static_cast<std::uint8_t>(
+                    profile_.palette ? ((emphasis & (1u << c)) ? 255u : level)
+                                     : ((emphasis & ~(1u << c)) ? (level * 3u / 4u) : level));
+            }
+            std::uint32_t packed{};
+            std::memcpy(&packed, px, 4);
+            rgba_lut_[(emp_raw << 6) | idx] = packed;
+        }
+    }
 }
 std::uint32_t Ppu::rgb(std::uint8_t index) const {
     const auto& table = profile_.palette ? *profile_.palette : ((pal_ || dendy_) ? colors_pal : colors);
@@ -349,6 +371,8 @@ void Ppu::fetch_sprite(Cartridge& cart) {
                 sprite.hi = pattern;
                 sprite.attr = sprite_attr_;
                 sprite.index = secondary_index_[slot];
+                if (sprite.index != 0xff) sprite_valid_mask_ |= static_cast<std::uint8_t>(1u << slot);
+                else sprite_valid_mask_ &= static_cast<std::uint8_t>(~(1u << slot));
             }
         }
     }
@@ -356,15 +380,8 @@ void Ppu::fetch_sprite(Cartridge& cart) {
 }
 
 void Ppu::shade_pixel(unsigned x, std::uint8_t entry, std::uint8_t mask) {
-    const auto color = rgb(entry & ((mask & 1) ? 0x30 : 0x3f));
-    const auto pixel = (scanline * width + x) * 4;
-    unsigned emphasis = mask >> 5;
-    if (pal_ || dendy_) emphasis = (emphasis & 4) | ((emphasis & 1) << 1) | ((emphasis & 2) >> 1);
-    for (unsigned c = 0; c < 3; ++c) {
-        const auto level = (color >> (16 - c * 8)) & 255;
-        pixels[pixel + c] = profile_.palette ? ((emphasis & (1u << c)) ? 255 : level)
-                                             : ((emphasis & ~(1u << c)) ? (level * 3 / 4) : level);
-    }
+    const unsigned lut_idx = (unsigned(mask >> 5) << 6) | unsigned(entry & ((mask & 1) ? 0x30 : 0x3f));
+    std::memcpy(pixels.data() + (scanline * width + x) * 4, &rgba_lut_[lut_idx], 4);
 }
 
 void Ppu::draw_pixel() {
@@ -376,9 +393,13 @@ void Ppu::draw_pixel() {
             bg = ((bg_lo_ & bit) != 0) | (((bg_hi_ & bit) != 0) << 1);
             if (bg && show_background) index = bg | (((at_lo_ & bit) != 0) << 2) | (((at_hi_ & bit) != 0) << 3);
         }
-        if ((pending_mask_ & 16) && (x >= 8 || (pending_mask_ & 4))) {
-            for (const auto& sprite : sprites_) {
-                if (sprite.index == 0xff || (sprite.x && !skipped_dot_)) continue;
+        if (sprite_valid_mask_ && (pending_mask_ & 16) && (x >= 8 || (pending_mask_ & 4))) {
+            unsigned valid = sprite_valid_mask_;
+            while (valid) {
+                const unsigned slot = std::countr_zero(valid);
+                valid &= valid - 1;
+                const auto& sprite = sprites_[slot];
+                if (sprite.x && !skipped_dot_) continue;
                 const auto pixel = ((sprite.lo & 128) != 0) | (((sprite.hi & 128) != 0) << 1);
                 if (!pixel) continue;
                 if (bg && sprite.index == 0 && x < 255 && !(status_ & 0x40) && !hit_dot_)
