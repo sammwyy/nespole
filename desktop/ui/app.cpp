@@ -58,15 +58,18 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
-#include <thread>
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
+#include <nlohmann/json.hpp>
 #include <optional>
 #include <set>
 #include <sstream>
+#include <thread>
 #include <unordered_map>
 
 namespace nespole::desktop {
@@ -247,6 +250,7 @@ public:
     void handle_key(int key, bool down);
     void handle_tablet_mouse(const wxPoint& pt, const wxSize& view_size, bool touching, bool click, bool right_down = false);
     void clear_keys();
+    void start_initial_services();
     void apply_launch_post_actions(const DesktopLaunchRequest& req);
 
 private:
@@ -263,10 +267,13 @@ private:
     void update_toolbar_visibility();
     void apply_theme();
     void create_layout();
+    void ensure_gameplay_canvas();
     void arrange_studio_windows();
     void rebuild_recent_menu();
     void sync_menu_checks();
     void scan_library();
+    void consume_scan_results();
+    void stop_scan_worker();
     void switch_to_gameplay_view(bool gameplay);
 
     void mark_settings_dirty();
@@ -350,10 +357,17 @@ private:
 
     struct CachedRomScan {
         std::uintmax_t file_size{};
-        fs::file_time_type mtime{};
+        std::int64_t mtime_ticks{};
         LibraryGame game;
     };
+    std::mutex scan_mutex_;
     std::unordered_map<std::string, CachedRomScan> rom_scan_cache_;
+    bool scan_cache_loaded_{false};
+    std::optional<std::vector<LibraryGame>> pending_scan_games_;
+    std::thread scan_worker_;
+    std::atomic<std::uint64_t> scan_gen_{0};
+    std::atomic<bool> scan_stopping_{false};
+    bool scan_in_progress_{false};
 
     wxSimplebook* view_stack_{};
     GalleryPanel* gallery_panel_{};
@@ -622,32 +636,6 @@ MainFrame::MainFrame(const DesktopLaunchRequest& req)
     runtime_cli_cheats_ = req.cheats;
 
     cover_loader_.set_online(settings_.online_covers);
-    if (settings_.check_updates) update_check_ = std::make_unique<gui::UpdateCheck>();
-
-#if defined(_WIN32)
-    {
-        JOYCAPSW jc{};
-        if (joyGetDevCapsW(JOYSTICKID1, &jc, sizeof(jc)) == JOYERR_NOERROR) {
-            joy_xmin_ = static_cast<int>(jc.wXmin);
-            joy_xmax_ = static_cast<int>(jc.wXmax);
-            joy_ymin_ = static_cast<int>(jc.wYmin);
-            joy_ymax_ = static_cast<int>(jc.wYmax);
-            joy_caps_ready_ = true;
-        }
-    }
-#elif wxUSE_JOYSTICK
-    if (wxJoystick::GetNumberJoysticks() > 0) {
-        auto js = std::make_unique<wxJoystick>(wxJOYSTICK1);
-        if (js->IsOk()) {
-            joy_xmin_ = js->GetXMin();
-            joy_xmax_ = js->GetXMax();
-            joy_ymin_ = js->GetYMin();
-            joy_ymax_ = js->GetYMax();
-            joy_caps_ready_ = true;
-            joystick_ = std::move(js);
-        }
-    }
-#endif
 
     create_menus();
     create_toolbar();
@@ -660,16 +648,14 @@ MainFrame::MainFrame(const DesktopLaunchRequest& req)
 
     SetDropTarget(new CartridgeDropTarget(*this));
     gallery_panel_->SetDropTarget(new CartridgeDropTarget(*this));
-    gameplay_canvas_->SetDropTarget(new CartridgeDropTarget(*this));
 
-    ensure_tool_windows();
-    scan_library();
     switch_to_gameplay_view(false);
     applied_settings_ = settings_;
     sync_menu_checks();
     update_window_title();
     update_status_bar();
 
+    Bind(wxEVT_THREAD, [this](wxThreadEvent&) { consume_scan_results(); });
     Bind(wxEVT_TIMER, &MainFrame::on_timer, this);
     Bind(wxEVT_IDLE, &MainFrame::on_idle, this);
     Bind(wxEVT_CLOSE_WINDOW, &MainFrame::on_close, this);
@@ -686,8 +672,29 @@ MainFrame::MainFrame(const DesktopLaunchRequest& req)
     update_timer_interval();
 }
 
+void MainFrame::start_initial_services() {
+    if (settings_.check_updates && !update_check_) {
+        update_check_ = std::make_unique<gui::UpdateCheck>();
+    }
+#if !defined(_WIN32) && wxUSE_JOYSTICK
+    if (wxJoystick::GetNumberJoysticks() > 0) {
+        auto js = std::make_unique<wxJoystick>(wxJOYSTICK1);
+        if (js->IsOk()) {
+            joy_xmin_ = js->GetXMin();
+            joy_xmax_ = js->GetXMax();
+            joy_ymin_ = js->GetYMin();
+            joy_ymax_ = js->GetYMax();
+            joy_caps_ready_ = true;
+            joystick_ = std::move(js);
+        }
+    }
+#endif
+    scan_library();
+}
+
 MainFrame::~MainFrame() {
     timer_.Stop();
+    stop_scan_worker();
     flush_settings_save();
 #ifdef _WIN32
     if (high_res_timer_active_) {
@@ -752,10 +759,23 @@ void MainFrame::create_layout() {
         settings_.grid_badge_region,
         settings_.grid_badge_mapper
     });
+
+    view_stack_->AddPage(gallery_panel_, "Gallery");
+
+    root->Add(view_stack_, 1, wxEXPAND);
+    SetSizer(root);
+}
+
+void MainFrame::ensure_gameplay_canvas() {
+    if (gameplay_canvas_) return;
 #if wxUSE_GLCANVAS
     {
         wxGLAttributes gl_attrs;
         gl_attrs.PlatformDefaults().RGBA().DoubleBuffer().EndList();
+#ifdef _WIN32
+        gl_canvas_ = new GlGameplayCanvas(view_stack_, *this, gl_attrs);
+        gameplay_canvas_ = gl_canvas_;
+#else
         if (!wxGLCanvas::IsDisplaySupported(gl_attrs)) {
             gl_attrs.Reset();
             gl_attrs.Defaults().EndList();
@@ -764,17 +784,14 @@ void MainFrame::create_layout() {
             gl_canvas_ = new GlGameplayCanvas(view_stack_, *this, gl_attrs);
             gameplay_canvas_ = gl_canvas_;
         }
+#endif
     }
 #endif
     if (!gameplay_canvas_) {
         gameplay_canvas_ = new SwGameplayCanvas(view_stack_, *this);
     }
-
-    view_stack_->AddPage(gallery_panel_, "Gallery");
+    gameplay_canvas_->SetDropTarget(new CartridgeDropTarget(*this));
     view_stack_->AddPage(gameplay_canvas_, "Gameplay");
-
-    root->Add(view_stack_, 1, wxEXPAND);
-    SetSizer(root);
 }
 
 void MainFrame::ensure_tool_windows() {
@@ -790,10 +807,10 @@ void MainFrame::ensure_tool_windows() {
     host.set_paused = [this](bool p) { set_paused(p); };
     host.on_frame_stepped = [this]() {
         update_framebuffer_bitmap();
-        gameplay_canvas_->Refresh(false);
-        if (ppu_debug_win_->IsShown()) ppu_debug_win_->refresh_view();
-        if (mem_debug_win_->IsShown()) mem_debug_win_->refresh_view();
-        if (apu_debug_win_->IsShown()) apu_debug_win_->refresh_view();
+        if (gameplay_canvas_) gameplay_canvas_->Refresh(false);
+        if (ppu_debug_win_ && ppu_debug_win_->IsShown()) ppu_debug_win_->refresh_view();
+        if (mem_debug_win_ && mem_debug_win_->IsShown()) mem_debug_win_->refresh_view();
+        if (apu_debug_win_ && apu_debug_win_->IsShown()) apu_debug_win_->refresh_view();
     };
     host.audio_buffer_fill = [this]() { return audio_.fill(); };
     host.config_home = config_home_;
@@ -837,7 +854,7 @@ void MainFrame::ensure_tool_windows() {
         if (tas_playback_ && !tas_playback_->finished()) tas_playback_->run_frame();
         else system_->run_frame();
         update_framebuffer_bitmap();
-        gameplay_canvas_->Refresh(false);
+        if (gameplay_canvas_) gameplay_canvas_->Refresh(false);
     };
     tas_win_ = new TasPlayerWindow(this, std::move(tbridge));
 
@@ -1335,13 +1352,19 @@ void MainFrame::create_menus() {
                 update_line = "Update available on GitHub Releases: v" + wx_utf8(*latest);
             }
         }
-        const wxString about = wxString("Nespole ") + NESPOLE_VERSION +
-            "\nNES, Famicom, FDS, and SNES emulator.\n\n" +
+        const wxString about = wxString("Nespole ") + NESPOLE_VERSION + "\n" +
             update_line + "\n\n"
-            "Default Controls:\n"
-            "  NES: X=A, Z=B, Shift=Select, Enter=Start, Arrows=D-Pad\n"
-            "  SNES: X=A, Z=B, S=X, A=Y, Q/W=L/R\n"
-            "  Tab=Fast-Forward, Esc=Pause, F5/F7=Quick Save/Load State, Ctrl+W=Back to Gallery";
+            "Third-Party & Special Thanks:\n"
+            "  - TriCNES & AccuracyCoin by 100thCoin (MIT)\n"
+            "  - LakeSnes by angelo_wf and contributors (MIT)\n"
+            "  - ares (ISC)\n"
+            "  - Nuked-OPLL by Nuke.YKT (GPL-2.0-or-later)\n"
+            "  - MAME uPD775x device (BSD-3-Clause)\n"
+            "  - wxWidgets (wxWindows Library Licence)\n"
+            "  - miniaudio by David Reid (MIT-0 / Public Domain)\n"
+            "  - nlohmann/json (MIT)\n"
+            "  - stb_image (MIT / Public Domain)\n"
+            "  - miniz (MIT), FCEUX FM2 & BizHawk BK2 specifications";
         wxMessageBox(about, "About Nespole", wxOK | wxICON_INFORMATION, this);
     }, wxID_ABOUT);
 
@@ -1663,7 +1686,7 @@ void MainFrame::on_settings_changed(bool rescan_library, bool from_settings_wind
     if (layout_needed) Layout();
     update_status_bar();
 
-    if (system_ && (video_changed || overlay_changed || layers_changed)) {
+    if (system_ && gameplay_canvas_ && (video_changed || overlay_changed || layers_changed)) {
         gameplay_canvas_->Refresh(false);
     }
 }
@@ -1792,136 +1815,259 @@ void MainFrame::rebuild_recent_menu() {
     }
 }
 
+void MainFrame::stop_scan_worker() {
+    scan_stopping_.store(true, std::memory_order_release);
+    scan_gen_.fetch_add(1, std::memory_order_acq_rel);
+    if (scan_worker_.joinable()) {
+        scan_worker_.join();
+    }
+    scan_stopping_.store(false, std::memory_order_release);
+    scan_in_progress_ = false;
+}
+
 void MainFrame::scan_library() {
-    std::vector<LibraryGame> list;
-    std::set<fs::path> seen;
+    if (closing_) return;
+    if (settings_.folders.empty()) {
+        stop_scan_worker();
+        gallery_panel_->set_games({}, settings_.gallery_mode, settings_.card_zoom);
+        update_status_bar();
+        return;
+    }
 
-    for (const auto& folder : settings_.folders) {
-        std::error_code ec;
-        fs::recursive_directory_iterator it(folder, fs::directory_options::skip_permission_denied, ec), end;
-        while (it != end && !ec) {
-            std::error_code st_ec;
-            if (it->is_regular_file(st_ec) && is_supported_rom(it->path())) {
-                auto canon = fs::weakly_canonical(it->path(), st_ec);
-                if (st_ec) canon = it->path().lexically_normal();
-                if (seen.insert(canon).second) {
-                    const std::string key = path_utf8(canon);
-                    std::error_code fsz_ec, mt_ec;
-                    const auto fsz = it->file_size(fsz_ec);
-                    const auto mtime = it->last_write_time(mt_ec);
-                    if (!fsz_ec && !mt_ec) {
-                        if (auto cit = rom_scan_cache_.find(key);
-                            cit != rom_scan_cache_.end() && cit->second.file_size == fsz && cit->second.mtime == mtime) {
-                            LibraryGame g = cit->second.game;
-                            if (const auto* meta = registry_.find(g.rom_id)) {
-                                g.favorite = meta->favorite;
-                                g.play_seconds = meta->play_seconds;
-                                g.last_played = meta->last_played_epoch;
-                            } else {
-                                g.favorite = false;
-                                g.play_seconds = 0;
-                                g.last_played = 0;
-                            }
-                            list.push_back(std::move(g));
-                            it.increment(ec);
-                            continue;
-                        }
-                    }
+    stop_scan_worker();
+    const auto gen = scan_gen_.fetch_add(1, std::memory_order_acq_rel) + 1;
+    const auto folders = settings_.folders;
+    const fs::path cache_file = config_home_ / "library_cache.json";
+    scan_in_progress_ = true;
 
-                    const auto bytes = read_file_bytes(canon, max_rom_file_size);
-                    if (!bytes.empty()) {
-                        LibraryGame g;
-                        g.path = canon;
-                        g.rom_id = rom_id(bytes);
-                        g.title = path_utf8(canon.stem());
-                        g.filename = path_utf8(canon.filename());
-                        g.size_bytes = bytes.size();
-                        g.cover_system = gui::cover_system(lower_str(path_utf8(canon.extension())), g.title);
-                        const auto insp = inspect_rom_image(bytes, canon);
-                        g.mapper_label = insp.is_snes ? ("SNES " + insp.mapper_name)
-                            : insp.is_fds ? "FDS Disk"
-                            : insp.mapper_name.empty() ? "NES Cartridge"
-                            : ("Mapper " + std::to_string(insp.mapper_id) + " (" + insp.mapper_name + ")");
-                        g.search_key = lower_str(g.title + " " + g.filename + " " + g.mapper_label);
+    scan_worker_ = std::thread([this, gen, folders, cache_file]() {
+        auto aborted = [&]() {
+            return scan_stopping_.load(std::memory_order_acquire) ||
+                   scan_gen_.load(std::memory_order_acquire) != gen;
+        };
 
-                        if (insp.is_snes) {
-                            g.console_tag = "SNES";
-                            g.mapper_tag = insp.mapper_name;
-                        } else if (insp.is_fds) {
-                            g.console_tag = "FDS";
-                            g.region_tag = "NTSC";
-                        } else if (nes::is_nsf_image(bytes)) {
-                            g.console_tag = "NSF";
-                            std::string nerr;
-                            if (const auto nsf = nes::parse_nsf_image(bytes, nerr)) {
-                                g.region_tag = (nsf->region_flags & 2) ? "MULTI"
-                                             : (nsf->region_flags & 1) ? "PAL" : "NTSC";
-                                if (nsf->sound_chips) g.mapper_tag = "EXP";
-                            }
-                        } else {
-                            g.console_tag = (g.cover_system == gui::CoverSystem::Famicom) ? "FC" : "NES";
-                            const auto hdr_var = nes::parse_rom_header(bytes);
-                            if (const auto* hdr = std::get_if<nes::RomHeader>(&hdr_var)) {
-                                if (hdr->console == nes::RomConsole::VsSystem) g.console_tag = "VS";
-                                g.mapper_tag = "M" + std::to_string(hdr->mapper);
-                                if (hdr->format == nes::RomFormat::Nes2) {
-                                    switch (hdr->timing) {
-                                    case nes::RomTiming::Ntsc: g.region_tag = "NTSC"; break;
-                                    case nes::RomTiming::Pal: g.region_tag = "PAL"; break;
-                                    case nes::RomTiming::MultiRegion: g.region_tag = "MULTI"; break;
-                                    case nes::RomTiming::Dendy: g.region_tag = "DENDY"; break;
-                                    }
-                                } else if (bytes.size() >= 10 && (bytes[9] & 1u)) {
-                                    g.region_tag = "PAL";
+        std::unordered_map<std::string, CachedRomScan> local_cache;
+        {
+            std::lock_guard lock(scan_mutex_);
+            if (!scan_cache_loaded_) {
+                scan_cache_loaded_ = true;
+                std::ifstream in(cache_file, std::ios::binary);
+                if (in) {
+                    const auto doc = nlohmann::json::parse(in, nullptr, false);
+                    if (doc.is_object()) {
+                        if (auto it = doc.find("entries"); it != doc.end() && it->is_object()) {
+                            for (const auto& [k, v] : it->items()) {
+                                if (!v.is_object()) continue;
+                                CachedRomScan c;
+                                c.file_size = v.value("size", std::uintmax_t{0});
+                                c.mtime_ticks = v.value("mtime", std::int64_t{0});
+                                c.game.rom_id = v.value("rom_id", std::string{});
+                                c.game.title = v.value("title", std::string{});
+                                c.game.filename = v.value("filename", std::string{});
+                                c.game.mapper_label = v.value("mapper_label", std::string{});
+                                c.game.console_tag = v.value("console_tag", std::string{});
+                                c.game.region_tag = v.value("region_tag", std::string{});
+                                c.game.mapper_tag = v.value("mapper_tag", std::string{});
+                                c.game.cover_system = static_cast<gui::CoverSystem>(
+                                    std::clamp(v.value("cover_system", 0), 0, 3));
+                                c.game.size_bytes = static_cast<std::size_t>(c.file_size);
+                                if (!c.game.rom_id.empty()) {
+                                    c.game.path = utf8_path(k);
+                                    c.game.search_key = lower_str(
+                                        c.game.title + " " + c.game.filename + " " + c.game.mapper_label);
+                                    rom_scan_cache_[k] = std::move(c);
                                 }
                             }
                         }
-                        if (g.region_tag.empty()) {
-                            const auto low_fn = lower_str(g.filename);
-                            if (low_fn.find("(e)") != std::string::npos ||
-                                low_fn.find("(europe") != std::string::npos ||
-                                low_fn.find("(pal)") != std::string::npos ||
-                                low_fn.find("(australia") != std::string::npos ||
-                                low_fn.find("(germany") != std::string::npos ||
-                                low_fn.find("(france") != std::string::npos ||
-                                low_fn.find("(spain") != std::string::npos) {
-                                g.region_tag = "PAL";
-                            } else if (low_fn.find("(dendy") != std::string::npos ||
-                                       low_fn.find("(russia") != std::string::npos) {
-                                g.region_tag = "DENDY";
-                            } else if (low_fn.find("(u)") != std::string::npos ||
-                                       low_fn.find("(usa") != std::string::npos ||
-                                       low_fn.find("(japan") != std::string::npos ||
-                                       low_fn.find("(j)") != std::string::npos ||
-                                       low_fn.find("(ntsc)") != std::string::npos ||
-                                       low_fn.find("(world") != std::string::npos) {
-                                g.region_tag = "NTSC";
-                            }
-                        }
-                        if (!fsz_ec && !mt_ec) {
-                            rom_scan_cache_[key] = CachedRomScan{fsz, mtime, g};
-                        }
-                        if (const auto* meta = registry_.find(g.rom_id)) {
-                            g.favorite = meta->favorite;
-                            g.play_seconds = meta->play_seconds;
-                            g.last_played = meta->last_played_epoch;
-                        }
-                        list.push_back(std::move(g));
                     }
                 }
             }
-            it.increment(ec);
+            local_cache = rom_scan_cache_;
+        }
+
+        std::vector<LibraryGame> list;
+        std::set<fs::path> seen;
+        bool cache_dirty = false;
+
+        for (const auto& folder : folders) {
+            if (aborted()) return;
+            std::error_code ec;
+            fs::recursive_directory_iterator it(folder, fs::directory_options::skip_permission_denied, ec), end;
+            while (it != end && !ec) {
+                if (aborted()) return;
+                std::error_code st_ec;
+                if (it->is_regular_file(st_ec) && is_supported_rom(it->path())) {
+                    auto canon = fs::weakly_canonical(it->path(), st_ec);
+                    if (st_ec) canon = it->path().lexically_normal();
+                    if (seen.insert(canon).second) {
+                        const std::string key = path_utf8(canon);
+                        std::error_code fsz_ec, mt_ec;
+                        const auto fsz = it->file_size(fsz_ec);
+                        const auto mtime = it->last_write_time(mt_ec);
+                        const auto mt_ticks = static_cast<std::int64_t>(mtime.time_since_epoch().count());
+                        if (!fsz_ec && !mt_ec) {
+                            if (auto cit = local_cache.find(key);
+                                cit != local_cache.end() &&
+                                cit->second.file_size == fsz &&
+                                cit->second.mtime_ticks == mt_ticks) {
+                                list.push_back(cit->second.game);
+                                it.increment(ec);
+                                continue;
+                            }
+                        }
+
+                        const auto bytes = read_file_bytes(canon, max_rom_file_size);
+                        if (!bytes.empty()) {
+                            LibraryGame g;
+                            g.path = canon;
+                            g.rom_id = rom_id(bytes);
+                            g.title = path_utf8(canon.stem());
+                            g.filename = path_utf8(canon.filename());
+                            g.size_bytes = bytes.size();
+                            g.cover_system = gui::cover_system(lower_str(path_utf8(canon.extension())), g.title);
+                            const auto insp = inspect_rom_image(bytes, canon);
+                            g.mapper_label = insp.is_snes ? ("SNES " + insp.mapper_name)
+                                : insp.is_fds ? "FDS Disk"
+                                : insp.mapper_name.empty() ? "NES Cartridge"
+                                : ("Mapper " + std::to_string(insp.mapper_id) + " (" + insp.mapper_name + ")");
+                            g.search_key = lower_str(g.title + " " + g.filename + " " + g.mapper_label);
+
+                            if (insp.is_snes) {
+                                g.console_tag = "SNES";
+                                g.mapper_tag = insp.mapper_name;
+                            } else if (insp.is_fds) {
+                                g.console_tag = "FDS";
+                                g.region_tag = "NTSC";
+                            } else if (nes::is_nsf_image(bytes)) {
+                                g.console_tag = "NSF";
+                                std::string nerr;
+                                if (const auto nsf = nes::parse_nsf_image(bytes, nerr)) {
+                                    g.region_tag = (nsf->region_flags & 2) ? "MULTI"
+                                                 : (nsf->region_flags & 1) ? "PAL" : "NTSC";
+                                    if (nsf->sound_chips) g.mapper_tag = "EXP";
+                                }
+                            } else {
+                                g.console_tag = (g.cover_system == gui::CoverSystem::Famicom) ? "FC" : "NES";
+                                const auto hdr_var = nes::parse_rom_header(bytes);
+                                if (const auto* hdr = std::get_if<nes::RomHeader>(&hdr_var)) {
+                                    if (hdr->console == nes::RomConsole::VsSystem) g.console_tag = "VS";
+                                    g.mapper_tag = "M" + std::to_string(hdr->mapper);
+                                    if (hdr->format == nes::RomFormat::Nes2) {
+                                        switch (hdr->timing) {
+                                        case nes::RomTiming::Ntsc: g.region_tag = "NTSC"; break;
+                                        case nes::RomTiming::Pal: g.region_tag = "PAL"; break;
+                                        case nes::RomTiming::MultiRegion: g.region_tag = "MULTI"; break;
+                                        case nes::RomTiming::Dendy: g.region_tag = "DENDY"; break;
+                                        }
+                                    } else if (bytes.size() >= 10 && (bytes[9] & 1u)) {
+                                        g.region_tag = "PAL";
+                                    }
+                                }
+                            }
+                            if (g.region_tag.empty()) {
+                                const auto low_fn = lower_str(g.filename);
+                                if (low_fn.find("(e)") != std::string::npos ||
+                                    low_fn.find("(europe") != std::string::npos ||
+                                    low_fn.find("(pal)") != std::string::npos ||
+                                    low_fn.find("(australia") != std::string::npos ||
+                                    low_fn.find("(germany") != std::string::npos ||
+                                    low_fn.find("(france") != std::string::npos ||
+                                    low_fn.find("(spain") != std::string::npos) {
+                                    g.region_tag = "PAL";
+                                } else if (low_fn.find("(dendy") != std::string::npos ||
+                                           low_fn.find("(russia") != std::string::npos) {
+                                    g.region_tag = "DENDY";
+                                } else if (low_fn.find("(u)") != std::string::npos ||
+                                           low_fn.find("(usa") != std::string::npos ||
+                                           low_fn.find("(japan") != std::string::npos ||
+                                           low_fn.find("(j)") != std::string::npos ||
+                                           low_fn.find("(ntsc)") != std::string::npos ||
+                                           low_fn.find("(world") != std::string::npos) {
+                                    g.region_tag = "NTSC";
+                                }
+                            }
+                            if (!fsz_ec && !mt_ec) {
+                                local_cache[key] = CachedRomScan{fsz, mt_ticks, g};
+                                cache_dirty = true;
+                            }
+                            list.push_back(std::move(g));
+                        }
+                    }
+                }
+                it.increment(ec);
+            }
+        }
+
+        if (aborted()) return;
+
+        if (cache_dirty) {
+            nlohmann::json entries = nlohmann::json::object();
+            for (const auto& [k, c] : local_cache) {
+                entries[k] = {
+                    {"size", c.file_size},
+                    {"mtime", c.mtime_ticks},
+                    {"rom_id", c.game.rom_id},
+                    {"title", c.game.title},
+                    {"filename", c.game.filename},
+                    {"mapper_label", c.game.mapper_label},
+                    {"console_tag", c.game.console_tag},
+                    {"region_tag", c.game.region_tag},
+                    {"mapper_tag", c.game.mapper_tag},
+                    {"cover_system", static_cast<int>(c.game.cover_system)},
+                };
+            }
+            nlohmann::json doc{{"version", 1}, {"entries", std::move(entries)}};
+            const auto dumped = doc.dump();
+            std::error_code dir_ec;
+            fs::create_directories(cache_file.parent_path(), dir_ec);
+            if (!dir_ec) {
+                write_battery_file(cache_file, {reinterpret_cast<const std::uint8_t*>(dumped.data()), dumped.size()});
+            }
+        }
+
+        {
+            std::lock_guard lock(scan_mutex_);
+            if (aborted()) return;
+            if (cache_dirty) rom_scan_cache_ = std::move(local_cache);
+            pending_scan_games_ = std::move(list);
+        }
+        wxQueueEvent(this, new wxThreadEvent());
+    });
+}
+
+void MainFrame::consume_scan_results() {
+    if (closing_) return;
+    std::optional<std::vector<LibraryGame>> ready;
+    {
+        std::lock_guard lock(scan_mutex_);
+        if (!pending_scan_games_) return;
+        ready.swap(pending_scan_games_);
+    }
+    scan_in_progress_ = false;
+    for (auto& g : *ready) {
+        if (const auto* meta = registry_.find(g.rom_id)) {
+            g.favorite = meta->favorite;
+            g.play_seconds = meta->play_seconds;
+            g.last_played = meta->last_played_epoch;
+        } else {
+            g.favorite = false;
+            g.play_seconds = 0;
+            g.last_played = 0;
         }
     }
-
-    gallery_panel_->set_games(std::move(list), settings_.gallery_mode, settings_.card_zoom);
+    gallery_panel_->set_games(std::move(*ready), settings_.gallery_mode, settings_.card_zoom);
     update_status_bar();
 }
 
 void MainFrame::switch_to_gameplay_view(bool gameplay) {
-    view_stack_->SetSelection(gameplay ? 1 : 0);
+    if (gameplay) {
+        ensure_gameplay_canvas();
+        view_stack_->SetSelection(1);
+        if (gameplay_canvas_) gameplay_canvas_->SetFocus();
+    } else {
+        view_stack_->SetSelection(0);
+    }
     update_toolbar_visibility();
-    if (gameplay) gameplay_canvas_->SetFocus();
     Layout();
 }
 
@@ -2061,7 +2207,7 @@ bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_
     audio_.flush();
 
     apply_active_cheats();
-    cpu_debug_win_->reset_for_new_rom();
+    if (cpu_debug_win_) cpu_debug_win_->reset_for_new_rom();
     update_framebuffer_bitmap();
     switch_to_gameplay_view(true);
     refresh_display_hz();
@@ -2072,13 +2218,13 @@ bool MainFrame::open_rom(const fs::path& file, const std::vector<fs::path>& cli_
     sync_menu_checks();
     update_status_bar();
 
-    if (cheats_win_->IsShown())
+    if (cheats_win_ && cheats_win_->IsShown())
         cheats_win_->open_for_rom(base_rom_id_, current_title_, current_rom_path_, system_->is_snes());
-    if (mods_win_->IsShown())
+    if (mods_win_ && mods_win_->IsShown())
         mods_win_->open_for_rom(base_rom_id_, current_title_, current_rom_path_);
-    if (extractor_win_->IsShown())
+    if (extractor_win_ && extractor_win_->IsShown())
         extractor_win_->refresh_listing();
-    if (periph_win_->IsShown())
+    if (periph_win_ && periph_win_->IsShown())
         periph_win_->refresh_view();
 
     if (settings_.auto_resume_state && !tas_playback_) {
@@ -2185,7 +2331,10 @@ void MainFrame::apply_launch_post_actions(const DesktopLaunchRequest& req) {
         }
     }
 
-    ensure_tool_windows();
+    if (req.open_settings_category || req.open_debugger || req.open_memory_viewer ||
+        req.open_ppu_viewer || req.open_cheats || req.open_extractor) {
+        ensure_tool_windows();
+    }
     if (req.open_settings_category) {
         open_settings(parse_settings_category(*req.open_settings_category));
     }
@@ -2212,7 +2361,7 @@ void MainFrame::set_paused(bool p) {
     if (!paused_) {
         refresh_display_hz();
         reset_frame_pacer();
-        cpu_debug_win_->notify_resumed();
+        if (cpu_debug_win_) cpu_debug_win_->notify_resumed();
     } else {
         frame_accum_ = 0;
     }
@@ -2220,7 +2369,7 @@ void MainFrame::set_paused(bool p) {
     update_timer_interval();
     sync_menu_checks();
     update_status_bar();
-    gameplay_canvas_->Refresh(false);
+    if (gameplay_canvas_) gameplay_canvas_->Refresh(false);
 }
 
 void MainFrame::toggle_pause() {
@@ -2751,7 +2900,7 @@ std::uint16_t MainFrame::poll_joystick_mask(bool snes) const {
 
 std::uint16_t MainFrame::compute_input_mask(unsigned port) const {
     if (!system_ || is_key_down(WXK_CONTROL) || keyboard_passthrough_) return 0;
-    const bool focused = gameplay_canvas_->HasFocus();
+    const bool focused = gameplay_canvas_ && gameplay_canvas_->HasFocus();
     const std::size_t p = port & 3u;
     const bool rapid_pulse = ((turbo_tick_ / static_cast<std::uint64_t>(std::max(1, settings_.turbo_fire_frames))) & 1u) == 0;
     std::uint16_t mask = 0;
@@ -2836,8 +2985,10 @@ void MainFrame::present_active_frame(bool vsync) {
 #else
     (void)vsync;
 #endif
-    gameplay_canvas_->Refresh(false);
-    gameplay_canvas_->Update();
+    if (gameplay_canvas_) {
+        gameplay_canvas_->Refresh(false);
+        gameplay_canvas_->Update();
+    }
 }
 
 void MainFrame::step_emulation_slice(double elapsed) {
@@ -2854,12 +3005,12 @@ void MainFrame::step_emulation_slice(double elapsed) {
     debug_refresh_sec_ += elapsed;
     if (debug_refresh_sec_ >= 0.10) {
         debug_refresh_sec_ = 0;
-        if (cpu_debug_win_->IsShown() && !paused_) cpu_debug_win_->refresh_view();
-        if (mem_debug_win_->IsShown()) mem_debug_win_->refresh_view();
-        if (ppu_debug_win_->IsShown()) ppu_debug_win_->refresh_view();
-        if (apu_debug_win_->IsShown()) apu_debug_win_->refresh_view();
-        if (tas_win_->IsShown()) tas_win_->refresh_view();
-        if (periph_win_->IsShown()) periph_win_->refresh_view();
+        if (cpu_debug_win_ && cpu_debug_win_->IsShown() && !paused_) cpu_debug_win_->refresh_view();
+        if (mem_debug_win_ && mem_debug_win_->IsShown()) mem_debug_win_->refresh_view();
+        if (ppu_debug_win_ && ppu_debug_win_->IsShown()) ppu_debug_win_->refresh_view();
+        if (apu_debug_win_ && apu_debug_win_->IsShown()) apu_debug_win_->refresh_view();
+        if (tas_win_ && tas_win_->IsShown()) tas_win_->refresh_view();
+        if (periph_win_ && periph_win_->IsShown()) periph_win_->refresh_view();
     }
 }
 
@@ -2902,7 +3053,7 @@ void MainFrame::on_idle(wxIdleEvent& ev) {
             update_high_res_timer();
             update_timer_interval();
             sync_menu_checks();
-            cpu_debug_win_->refresh_view();
+            if (cpu_debug_win_) cpu_debug_win_->refresh_view();
         }
     };
 
@@ -2919,7 +3070,7 @@ void MainFrame::on_idle(wxIdleEvent& ev) {
     if (can_vsync_lock) {
         const auto t_start = Clock::now();
         prepare_per_frame_io(static_cast<double>(display_refresh_hz_) / native_fps);
-        auto hook = cpu_debug_win_->instruction_hook(paused_);
+        auto hook = cpu_debug_win_ ? cpu_debug_win_->instruction_hook(paused_) : InstructionHook{};
         const bool stepped = step_single_frame(hook);
         finish_if_breakpoint_paused();
         if (stepped) {
@@ -2988,7 +3139,7 @@ void MainFrame::on_idle(wxIdleEvent& ev) {
     }
 
     prepare_per_frame_io(active_speed / 100.0);
-    auto hook = cpu_debug_win_->instruction_hook(paused_);
+    auto hook = cpu_debug_win_ ? cpu_debug_win_->instruction_hook(paused_) : InstructionHook{};
     const unsigned max_steps = turbo ? 4u : 1u;
     unsigned ran = 0;
     while (now >= next_frame_deadline_ && !paused_ && ran < max_steps) {
@@ -3013,6 +3164,7 @@ void MainFrame::on_idle(wxIdleEvent& ev) {
 }
 
 void MainFrame::on_timer(wxTimerEvent&) {
+    consume_scan_results();
     const auto now = Clock::now();
 
     if (settings_dirty_ && now >= settings_save_deadline_) {
@@ -3031,7 +3183,7 @@ void MainFrame::on_timer(wxTimerEvent&) {
         toast_rgba_.clear();
         toast_w_ = toast_h_ = 0;
         status_dirty = true;
-        if (system_ && paused_) gameplay_canvas_->Refresh(false);
+        if (system_ && paused_ && gameplay_canvas_) gameplay_canvas_->Refresh(false);
     }
 
     if (update_check_) {
@@ -3426,7 +3578,7 @@ void MainFrame::show_toast(std::string msg) {
     }
 
     update_status_bar();
-    if (system_) gameplay_canvas_->Refresh(false);
+    if (system_ && gameplay_canvas_) gameplay_canvas_->Refresh(false);
 }
 
 void MainFrame::report_error(const wxString& msg) {
@@ -3458,6 +3610,7 @@ void MainFrame::on_close(wxCloseEvent& ev) {
     settings_dirty_ = false;
     settings_.save(settings_file_);
     closing_ = true;
+    stop_scan_worker();
 #if wxUSE_GLCANVAS
     if (gl_canvas_) gl_canvas_->shutdown_gl();
 #endif
@@ -3476,6 +3629,8 @@ public:
         wxImage::AddHandler(new wxPNGHandler());
         auto* frame = new MainFrame(g_launch_request);
         frame->Show();
+        frame->Update();
+        frame->start_initial_services();
         frame->apply_launch_post_actions(g_launch_request);
         return true;
     }
