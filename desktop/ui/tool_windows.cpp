@@ -690,10 +690,10 @@ void DecompilerExtractorWindow::refresh_listing() {
     const auto info = inspect_rom_image(bytes, path);
     lbl_summary_->SetLabel(wxControl::EscapeMnemonics(wx_from_path(path.filename()) + "  |  " + wx_utf8(info.summary)));
 
-    std::uint32_t s_addr = 0x8000, e_addr = 0x83ff;
-    parse_hex_range(txt_start_->GetValue(), s_addr);
-    parse_hex_range(txt_end_->GetValue(), e_addr);
-    txt_code_view_->ChangeValue(wx_utf8(generate_disassembly_listing(*sys, s_addr, e_addr, cb_pseudo_c_->GetValue())));
+    std::uint32_t start_addr = 0x8000, end_addr = 0x83ff;
+    parse_hex_range(txt_start_->GetValue(), start_addr);
+    parse_hex_range(txt_end_->GetValue(), end_addr);
+    txt_code_view_->ChangeValue(wx_utf8(generate_disassembly_listing(*sys, start_addr, end_addr, cb_pseudo_c_->GetValue())));
 }
 
 CartridgePeripheralsWindow::CartridgePeripheralsWindow(wxWindow* parent, Bridge bridge)

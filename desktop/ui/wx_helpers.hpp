@@ -14,10 +14,7 @@
 #include <dlfcn.h>
 #endif
 #ifdef _WIN32
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
+#include <wx/msw/wrapwin.h>
 #endif
 
 #include <cctype>
@@ -307,7 +304,7 @@ inline void apply_native_os_theme(int theme_mode, const std::string& custom_gtk_
     if (win && win->GetHandle()) {
         if (HMODULE dwm = GetModuleHandleW(L"dwmapi.dll")) {
             using DwmSetAttrFn = HRESULT (WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
-            if (auto fn = reinterpret_cast<DwmSetAttrFn>(GetProcAddress(dwm, "DwmSetWindowAttribute"))) {
+            if (auto fn = reinterpret_cast<DwmSetAttrFn>(reinterpret_cast<void*>(GetProcAddress(dwm, "DwmSetWindowAttribute")))) {
                 BOOL dark = (theme_mode == 2) ? TRUE : FALSE;
                 fn(static_cast<HWND>(win->GetHandle()), 20, &dark, sizeof(dark));
             }
