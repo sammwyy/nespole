@@ -107,6 +107,12 @@ void DesktopSettings::load(const std::filesystem::path& file) {
     overscan_h = std::clamp(doc.value("overscan_h", 0), 0, 16);
     crop_overscan = overscan_v > 0;
     smooth_filter = doc.value("smooth_filter", smooth_filter);
+    if (doc.contains("video_filter") && doc["video_filter"].is_number_integer()) {
+        video_filter = std::clamp(doc["video_filter"].get<int>(), 0, 9);
+    } else {
+        video_filter = smooth_filter ? 2 : 0;
+    }
+    smooth_filter = (video_filter == 2);
     window_scale = std::clamp(doc.value("window_scale", window_scale), 0, 6);
     show_background = doc.value("show_background", show_background);
     show_sprites = doc.value("show_sprites", show_sprites);
@@ -250,7 +256,8 @@ bool DesktopSettings::save(const std::filesystem::path& file) const {
         {"crop_overscan", crop_overscan},
         {"overscan_v", overscan_v},
         {"overscan_h", overscan_h},
-        {"smooth_filter", smooth_filter},
+        {"smooth_filter", video_filter == 2},
+        {"video_filter", video_filter},
         {"window_scale", window_scale},
         {"show_background", show_background},
         {"show_sprites", show_sprites},

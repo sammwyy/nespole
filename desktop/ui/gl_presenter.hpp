@@ -21,6 +21,8 @@
 #include <dlfcn.h>
 #endif
 
+#include "ui/video_filters.hpp"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -301,6 +303,7 @@ struct SceneParams {
     int window_scale{};
     bool integer_scale{true};
     bool smooth_filter{};
+    int video_filter{};
 
     bool show_hud{};
     std::string_view hud_line0;
@@ -406,42 +409,79 @@ public:
         begin_2d_pass(static_cast<float>(sc.logical_w), static_cast<float>(sc.logical_h));
 
         if (sc.framebuffer.size() >= static_cast<std::size_t>(full_w) * full_h * 4u) {
+            const VideoFilter vf = clamp_video_filter(sc.video_filter);
+            const auto proc = filter_proc_.apply(vf, sc.framebuffer, full_w, crop_h, src_w, crop_v, src_h, sc.fb_dirty);
+
             bind_tex0(game_tex_);
-            const GLint filter = sc.smooth_filter ? GL_LINEAR : GL_NEAREST;
-            if (tex_w_ != full_w || tex_h_ != full_h) {
-                tex_w_ = full_w;
-                tex_h_ = full_h;
-                tex_smooth_ = sc.smooth_filter;
+            const bool use_linear = (vf == VideoFilter::Bilinear ||
+                                     vf == VideoFilter::SharpBilinear ||
+                                     vf == VideoFilter::Scanlines ||
+                                     vf == VideoFilter::CrtAperture ||
+                                     vf == VideoFilter::NtscComposite ||
+                                     filter_uses_cpu_prescale(vf));
+            const GLint filter = use_linear ? GL_LINEAR : GL_NEAREST;
+            const bool upload_dirty = sc.fb_dirty || cached_vf_ != vf ||
+                                      cached_crop_h_ != crop_h || cached_crop_v_ != crop_v;
+            cached_vf_ = vf;
+            cached_crop_h_ = crop_h;
+            cached_crop_v_ = crop_v;
+
+            const int upload_h = filter_uses_cpu_prescale(vf) ? proc.h : full_h;
+            if (tex_w_ != proc.full_w || tex_h_ != upload_h) {
+                tex_w_ = proc.full_w;
+                tex_h_ = upload_h;
+                tex_smooth_ = use_linear;
                 glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
                 glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
-                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, full_w, full_h, 0,
-                             GL_RGBA, GL_UNSIGNED_BYTE, sc.framebuffer.data());
+                glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, tex_w_, tex_h_, 0,
+                             GL_RGBA, GL_UNSIGNED_BYTE, proc.rgba.data());
             } else {
-                if (tex_smooth_ != sc.smooth_filter) {
-                    tex_smooth_ = sc.smooth_filter;
+                if (tex_smooth_ != use_linear) {
+                    tex_smooth_ = use_linear;
                     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, filter);
                     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, filter);
                 }
-                if (sc.fb_dirty) {
+                if (upload_dirty) {
                     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, full_w, full_h,
-                                    GL_RGBA, GL_UNSIGNED_BYTE, sc.framebuffer.data());
+                    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, tex_w_, tex_h_,
+                                    GL_RGBA, GL_UNSIGNED_BYTE, proc.rgba.data());
                 }
             }
 
-            const float u0 = static_cast<float>(crop_h) / static_cast<float>(full_w);
-            const float u1 = static_cast<float>(full_w - crop_h) / static_cast<float>(full_w);
-            const float v0 = static_cast<float>(crop_v) / static_cast<float>(full_h);
-            const float v1 = static_cast<float>(full_h - crop_v) / static_cast<float>(full_h);
+            const float u0 = static_cast<float>(proc.x0) / static_cast<float>(tex_w_);
+            const float u1 = static_cast<float>(proc.x0 + proc.w) / static_cast<float>(tex_w_);
+            const float v0 = static_cast<float>(proc.y0) / static_cast<float>(tex_h_);
+            const float v1 = static_cast<float>(proc.y0 + proc.h) / static_cast<float>(tex_h_);
+
+            int shader_mode = 0;
+            if (vf == VideoFilter::SharpBilinear ||
+                vf == VideoFilter::Scale2x ||
+                vf == VideoFilter::Scale3x ||
+                vf == VideoFilter::SuperEagle ||
+                vf == VideoFilter::Hq2x) {
+                shader_mode = 1;
+            } else if (vf == VideoFilter::Scanlines) {
+                shader_mode = 2;
+            } else if (vf == VideoFilter::CrtAperture) {
+                shader_mode = 3;
+            }
+
+            const float dpi_x = sc.logical_w > 0 ? static_cast<float>(sc.physical_w) / static_cast<float>(sc.logical_w) : 1.0f;
+            const float dpi_y = sc.logical_h > 0 ? static_cast<float>(sc.physical_h) / static_cast<float>(sc.logical_h) : 1.0f;
+            set_shader_filter(shader_mode,
+                              static_cast<float>(tex_w_), static_cast<float>(tex_h_),
+                              static_cast<float>(draw_w) * dpi_x, static_cast<float>(draw_h) * dpi_y,
+                              static_cast<float>(tex_h_));
 
             verts_.clear();
             push_quad(static_cast<float>(draw_x), static_cast<float>(draw_y),
                       static_cast<float>(draw_w), static_cast<float>(draw_h),
                       u0, v0, u1, v1, 255, 255, 255, 255);
             flush_batch();
+            set_shader_filter(0, 1.f, 1.f, 1.f, 1.f, 240.f);
         }
 
         verts_.clear();
@@ -511,13 +551,57 @@ private:
 
         static constexpr const char* kFragSrc =
             "#ifdef GL_ES\n"
-            "precision mediump float;\n"
+            "precision highp float;\n"
             "#endif\n"
             "uniform sampler2D u_tex;\n"
+            "uniform int u_mode;\n"
+            "uniform vec2 u_tex_size;\n"
+            "uniform vec2 u_dst_size;\n"
+            "uniform vec2 u_scan_info;\n"
             "varying vec2 v_uv;\n"
             "varying vec4 v_col;\n"
+            "vec4 sample_sharp(vec2 uv) {\n"
+            "    vec2 scale = max(u_dst_size / max(u_tex_size, vec2(1.0)), vec2(1.0));\n"
+            "    vec2 texel = uv * u_tex_size;\n"
+            "    vec2 fl = floor(texel + 0.5);\n"
+            "    vec2 fr = (texel - fl) * scale;\n"
+            "    vec2 sharp = fl + clamp(fr, -0.5, 0.5);\n"
+            "    return texture2D(u_tex, sharp / u_tex_size);\n"
+            "}\n"
             "void main() {\n"
-            "    gl_FragColor = texture2D(u_tex, v_uv) * v_col;\n"
+            "    if (u_mode == 0) {\n"
+            "        gl_FragColor = texture2D(u_tex, v_uv) * v_col;\n"
+            "        return;\n"
+            "    }\n"
+            "    if (u_mode == 1) {\n"
+            "        gl_FragColor = sample_sharp(v_uv) * v_col;\n"
+            "        return;\n"
+            "    }\n"
+            "    vec2 uv = v_uv;\n"
+            "    if (u_mode == 3) {\n"
+            "        vec2 cc = uv * 2.0 - 1.0;\n"
+            "        vec2 warp = cc * (1.0 + dot(cc.yx, cc.yx) * vec2(0.022, 0.03));\n"
+            "        uv = warp * 0.5 + 0.5;\n"
+            "        if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) {\n"
+            "            gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0);\n"
+            "            return;\n"
+            "        }\n"
+            "    }\n"
+            "    vec4 base = sample_sharp(uv);\n"
+            "    float luma = dot(base.rgb, vec3(0.299, 0.587, 0.114));\n"
+            "    float row_pos = fract(uv.y * u_scan_info.x) - 0.5;\n"
+            "    float beam = exp(-row_pos * row_pos * mix(10.5, 4.2, luma));\n"
+            "    vec3 col = base.rgb * mix(0.32, 1.16, beam);\n"
+            "    if (u_mode == 3) {\n"
+            "        float triad = mod(gl_FragCoord.x, 3.0);\n"
+            "        vec3 mask = triad < 1.0 ? vec3(1.16, 0.88, 0.88) :\n"
+            "                    triad < 2.0 ? vec3(0.88, 1.16, 0.88) :\n"
+            "                                  vec3(0.88, 0.88, 1.16);\n"
+            "        vec2 d = uv * (1.0 - uv.yx);\n"
+            "        float vig = pow(clamp(d.x * d.y * 18.0, 0.0, 1.0), 0.14);\n"
+            "        col *= mask * vig;\n"
+            "    }\n"
+            "    gl_FragColor = vec4(clamp(col, 0.0, 1.0), base.a) * v_col;\n"
             "}\n";
 
         auto compile = [&](GLenum type, const char* src) -> GLuint {
@@ -564,6 +648,10 @@ private:
         loc_col_ = procs_.GetAttribLocation(program_, "a_col");
         loc_view_ = procs_.GetUniformLocation(program_, "u_view");
         loc_tex_ = procs_.GetUniformLocation(program_, "u_tex");
+        loc_mode_ = procs_.GetUniformLocation(program_, "u_mode");
+        loc_tex_size_ = procs_.GetUniformLocation(program_, "u_tex_size");
+        loc_dst_size_ = procs_.GetUniformLocation(program_, "u_dst_size");
+        loc_scan_info_ = procs_.GetUniformLocation(program_, "u_scan_info");
         if (loc_pos_ < 0 || loc_uv_ < 0 || loc_col_ < 0 || loc_view_ < 0) {
             if (procs_.DeleteProgram) procs_.DeleteProgram(program_);
             program_ = 0;
@@ -620,6 +708,7 @@ private:
             procs_.UseProgram(program_);
             procs_.Uniform2f(loc_view_, view_w, view_h);
             if (loc_tex_ >= 0) procs_.Uniform1i(loc_tex_, 0);
+            set_shader_filter(0, 1.f, 1.f, 1.f, 1.f, 240.f);
             procs_.BindBuffer(GL_ARRAY_BUFFER, vbo_);
             procs_.EnableVertexAttribArray(static_cast<GLuint>(loc_pos_));
             procs_.EnableVertexAttribArray(static_cast<GLuint>(loc_uv_));
@@ -804,6 +893,14 @@ private:
         }
     }
 
+    void set_shader_filter(int mode, float tw, float th, float dw, float dh, float scanlines) {
+        if (!has_shaders_) return;
+        if (loc_mode_ >= 0) procs_.Uniform1i(loc_mode_, mode);
+        if (loc_tex_size_ >= 0) procs_.Uniform2f(loc_tex_size_, tw, th);
+        if (loc_dst_size_ >= 0) procs_.Uniform2f(loc_dst_size_, dw, dh);
+        if (loc_scan_info_ >= 0) procs_.Uniform2f(loc_scan_info_, scanlines, 0.f);
+    }
+
     GlProcs procs_{};
     bool initialized_{};
     bool valid_{};
@@ -816,6 +913,10 @@ private:
     GLint loc_col_{-1};
     GLint loc_view_{-1};
     GLint loc_tex_{-1};
+    GLint loc_mode_{-1};
+    GLint loc_tex_size_{-1};
+    GLint loc_dst_size_{-1};
+    GLint loc_scan_info_{-1};
 
     GLuint game_tex_{};
     GLuint atlas_tex_{};
@@ -823,6 +924,10 @@ private:
     int tex_w_{};
     int tex_h_{};
     bool tex_smooth_{};
+    VideoFilter cached_vf_{VideoFilter::Nearest};
+    int cached_crop_h_{-1};
+    int cached_crop_v_{-1};
+    PixelFilterProcessor filter_proc_;
     int toast_tex_w_{};
     int toast_tex_h_{};
     std::uint64_t cached_toast_seq_{};

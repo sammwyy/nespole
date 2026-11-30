@@ -10,7 +10,7 @@ Nespole is a cross-platform **NES**, **Famicom**, **Famicom Disk System (FDS)**,
 
 ### Desktop Application
 - **ROM Library**: Sortable table view and frameless cover grid with background Libretro boxart fetching, search/system filtering, play time tracking, favorites, and an optional cartridge inspector sidebar.
-- **Display & Audio**: Scanline-LUT nearest-neighbor and bilinear scaling, `8:7 NTSC`, `4:3 CRT`, `1:1`, and stretch aspect modes, per-axis overscan crop, on-screen telemetry HUD, live controller input overlay, and low-latency `miniaudio` output with per-channel APU/S-DSP mute controls.
+- **Display & Audio**: OpenGL + software video filter pipeline (`Nearest`, `Sharp Bilinear`, `Bilinear`, `240p Scanlines`, `CRT Trinitron`, `NTSC Composite`, `Scale2x / EPX`, `Scale3x`, `Super Eagle`, `HQ2x`), `8:7 NTSC`, `4:3 CRT`, `1:1`, and stretch aspect modes, per-axis overscan crop, on-screen telemetry HUD, live controller input overlay, and cycle-integrated low-latency `miniaudio` output with per-channel APU/S-DSP mute controls.
 - **Controllers & Peripherals**: Interactive visual key mapper (`NES-004`, `SNS-005`, 12-sensor Power Pad / Family Trainer mat, pointer/light-gun deck), adjustable rapid-fire (`3` to `30 Hz`), host gamepad support, and full peripheral emulation:
   - *NES Ports*: Standard Joypad, Four Score (4P), Zapper, Arkanoid Vaus, Power Pad, SNES Pad/Mouse, Virtual Boy Pad.
   - *Famicom 15-pin Expansion*: Hori 4P, Family BASIC Keyboard (with host keyboard passthrough), Family Trainer, Exciting Boxing, Famicom Zapper/Vaus, Subor Mouse, P2 Microphone.

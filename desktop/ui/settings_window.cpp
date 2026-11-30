@@ -646,6 +646,12 @@ wxPanel* SettingsWindow::build_render_page(wxWindow* parent) {
     for (int s = 1; s <= 6; ++s) scales.Add(wxString::Format("%dx Native", s));
     ch_scale_ = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, scales);
 
+    wxArrayString filters;
+    for (int f = 0; f < kVideoFilterCount; ++f) {
+        filters.Add(video_filter_name(static_cast<VideoFilter>(f)));
+    }
+    ch_filter_ = new wxChoice(page, wxID_ANY, wxDefaultPosition, wxDefaultSize, filters);
+
     auto* ov_row = new wxBoxSizer(wxHORIZONTAL);
     sp_overscan_v_ = new wxSpinCtrl(page, wxID_ANY, "0", wxDefaultPosition, {70, -1}, wxSP_ARROW_KEYS, 0, 16, 0);
     sp_overscan_h_ = new wxSpinCtrl(page, wxID_ANY, "0", wxDefaultPosition, {70, -1}, wxSP_ARROW_KEYS, 0, 16, 0);
@@ -658,14 +664,14 @@ wxPanel* SettingsWindow::build_render_page(wxWindow* parent) {
     form->Add(ch_aspect_mode_, 0, wxALIGN_CENTER_VERTICAL);
     form->Add(new wxStaticText(page, wxID_ANY, "Maximum Scale:"), 0, wxALIGN_CENTER_VERTICAL);
     form->Add(ch_scale_, 0, wxALIGN_CENTER_VERTICAL);
+    form->Add(new wxStaticText(page, wxID_ANY, "Video Filter:"), 0, wxALIGN_CENTER_VERTICAL);
+    form->Add(ch_filter_, 0, wxALIGN_CENTER_VERTICAL);
     form->Add(new wxStaticText(page, wxID_ANY, "Overscan Crop (px):"), 0, wxALIGN_CENTER_VERTICAL);
     form->Add(ov_row, 0, wxALIGN_CENTER_VERTICAL);
     scaling_box->Add(form, 0, wxEXPAND | wxALL, 10);
 
     cb_integer_ = new wxCheckBox(page, wxID_ANY, "Integer pixel scaling");
-    cb_smooth_ = new wxCheckBox(page, wxID_ANY, "Bilinear filtering (off = sharp nearest-neighbor pixels)");
-    scaling_box->Add(cb_integer_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 8);
-    scaling_box->Add(cb_smooth_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
+    scaling_box->Add(cb_integer_, 0, wxLEFT | wxRIGHT | wxBOTTOM, 10);
 
     auto* ovl_box = new wxStaticBoxSizer(wxVERTICAL, page, "Overlays && Layers");
     auto* ovl_form = new wxFlexGridSizer(2, 10, 16);
@@ -710,10 +716,14 @@ wxPanel* SettingsWindow::build_render_page(wxWindow* parent) {
         });
     };
     bind_chk(cb_integer_, settings_.integer_scale);
-    bind_chk(cb_smooth_, settings_.smooth_filter);
     bind_chk(cb_bg_layer_, settings_.show_background);
     bind_chk(cb_spr_layer_, settings_.show_sprites);
     bind_chk(cb_hud_, settings_.show_hud);
+    ch_filter_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
+        settings_.video_filter = std::clamp(ch_filter_->GetSelection(), 0, kVideoFilterCount - 1);
+        settings_.smooth_filter = (settings_.video_filter == static_cast<int>(VideoFilter::Bilinear));
+        notify_changed();
+    });
     ch_aspect_mode_->Bind(wxEVT_CHOICE, [this](wxCommandEvent&) {
         settings_.aspect_mode = std::clamp(ch_aspect_mode_->GetSelection(), 0, 3);
         settings_.aspect_ratio = (settings_.aspect_mode == 0);
@@ -1438,10 +1448,10 @@ void SettingsWindow::refresh_from_settings() {
     syncing_ = true;
     ch_aspect_mode_->SetSelection(std::clamp(settings_.aspect_mode, 0, 3));
     ch_scale_->SetSelection(std::clamp(settings_.window_scale, 0, 6));
+    ch_filter_->SetSelection(std::clamp(settings_.video_filter, 0, kVideoFilterCount - 1));
     sp_overscan_v_->SetValue(std::clamp(settings_.overscan_v, 0, 16));
     sp_overscan_h_->SetValue(std::clamp(settings_.overscan_h, 0, 16));
     cb_integer_->SetValue(settings_.integer_scale);
-    cb_smooth_->SetValue(settings_.smooth_filter);
     cb_bg_layer_->SetValue(settings_.show_background);
     cb_spr_layer_->SetValue(settings_.show_sprites);
     cb_hud_->SetValue(settings_.show_hud);

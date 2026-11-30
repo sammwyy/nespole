@@ -13,6 +13,7 @@
 #include "nes/sunsoft.hpp"
 #include "snes/snes.hpp"
 #include "tools/extractor.hpp"
+#include "ui/video_filters.hpp"
 
 #include <algorithm>
 #include <array>
@@ -587,7 +588,7 @@ void nespole::cli::usage(std::ostream& out) {
            "      --volume <0-100>          Override audio volume percentage\n"
            "      --speed <25-400>          Override emulation speed percentage\n"
            "      --scale <1-6|auto>        Override viewport scale factor\n"
-           "      --filter <nearest|smooth> Override video filtering\n"
+           "      --filter <mode>           Video filter (nearest|sharp-bilinear|bilinear|scanlines|crt|ntsc|scale2x|scale3x|eagle|hq2x)\n"
            "      --integer-scale | --no-integer-scale\n"
            "      --crop | --no-crop        Toggle 8-scanline overscan crop\n"
            "      --aspect | --no-aspect    Toggle 8:7 NTSC pixel aspect ratio\n"
@@ -771,9 +772,13 @@ std::optional<nespole::desktop::DesktopLaunchRequest> nespole::cli::parse_deskto
             const auto* val = need_next("--filter");
             if (!val) return std::nullopt;
             const auto v = lower_ascii(utf8(*val));
-            if (v == "nearest" || v == "pixel") req.smooth_filter = false;
-            else if (v == "smooth" || v == "linear") req.smooth_filter = true;
-            else { err << "Invalid --filter mode: " << v << '\n'; return std::nullopt; }
+            if (const auto vf = nespole::desktop::parse_video_filter(v)) {
+                req.video_filter = static_cast<int>(*vf);
+                req.smooth_filter = (*vf == nespole::desktop::VideoFilter::Bilinear);
+            } else {
+                err << "Invalid --filter mode: " << v << '\n';
+                return std::nullopt;
+            }
         } else if (token == "--model") {
             const auto* val = need_next("--model");
             if (!val) return std::nullopt;

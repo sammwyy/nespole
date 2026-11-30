@@ -79,10 +79,10 @@ private:
 
     wxChoice* ch_aspect_mode_{};
     wxChoice* ch_scale_{};
+    wxChoice* ch_filter_{};
     wxSpinCtrl* sp_overscan_v_{};
     wxSpinCtrl* sp_overscan_h_{};
     wxCheckBox* cb_integer_{};
-    wxCheckBox* cb_smooth_{};
     wxCheckBox* cb_bg_layer_{};
     wxCheckBox* cb_spr_layer_{};
     wxCheckBox* cb_hud_{};

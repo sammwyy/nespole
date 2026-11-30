@@ -1,6 +1,7 @@
 #pragma once
 
 #include "tools/extractor.hpp"
+#include "ui/video_filters.hpp"
 
 #include <wx/bitmap.h>
 #include <wx/colour.h>
@@ -142,6 +143,8 @@ struct FastScalerCache {
     int cached_dst_w{};
     int cached_dst_h{};
     bool cached_smooth{};
+    int cached_filter{0};
+    PixelFilterProcessor filter_proc;
 
     void clear() {
         bmp = wxBitmap();
@@ -432,6 +435,53 @@ struct FastScalerCache {
                     px.Blue() = static_cast<unsigned char>((rtop[o + 2] * iwy + rbot[o + 2] * wy + 32768u) >> 16);
                     ++px;
                 }
+            }
+            row_it.OffsetY(data, 1);
+        }
+        return bmp;
+    }
+
+    const wxBitmap& blit_filtered(VideoFilter filter, std::span<const std::uint8_t> rgba,
+                                  int full_w, int src_x0, int src_w, int src_y0, int src_h,
+                                  int dst_w, int dst_h, bool dirty) {
+        cached_filter = static_cast<int>(filter);
+        if (filter == VideoFilter::Nearest) {
+            return blit_nearest(rgba, full_w, src_x0, src_w, src_y0, src_h, dst_w, dst_h);
+        }
+        if (filter == VideoFilter::Bilinear) {
+            return blit_bilinear(rgba, full_w, src_x0, src_w, src_y0, src_h, dst_w, dst_h);
+        }
+        if (filter_uses_cpu_prescale(filter)) {
+            const auto out = filter_proc.apply(filter, rgba, full_w, src_x0, src_w, src_y0, src_h, dirty);
+            return blit_bilinear(out.rgba, out.full_w, out.x0, out.w, out.y0, out.h, dst_w, dst_h);
+        }
+
+        if (filter == VideoFilter::SharpBilinear) {
+            return blit_bilinear(rgba, full_w, src_x0, src_w, src_y0, src_h, dst_w, dst_h);
+        }
+
+        blit_bilinear(rgba, full_w, src_x0, src_w, src_y0, src_h, dst_w, dst_h);
+        if (!bmp.IsOk() || src_h <= 0 || dst_h <= 0) return bmp;
+        wxNativePixelData data(bmp);
+        if (!data) return bmp;
+        wxNativePixelData::Iterator row_it(data);
+        const bool aperture = (filter == VideoFilter::CrtAperture);
+        for (int dy = 0; dy < dst_h; ++dy) {
+            const float pos = std::fmod((static_cast<float>(dy) + 0.5f) * static_cast<float>(src_h) / static_cast<float>(dst_h), 1.0f) - 0.5f;
+            const unsigned row_gain = static_cast<unsigned>(std::clamp((0.36f + 0.80f * std::exp(-pos * pos * 7.5f)) * 256.0f, 0.0f, 290.0f));
+            auto px = row_it;
+            for (int dx = 0; dx < dst_w; ++dx) {
+                unsigned gr = row_gain, gg = row_gain, gb = row_gain;
+                if (aperture) {
+                    const int triad = dx % 3;
+                    if (triad == 0) { gr = (gr * 290u) >> 8; gg = (gg * 228u) >> 8; gb = (gb * 228u) >> 8; }
+                    else if (triad == 1) { gr = (gr * 228u) >> 8; gg = (gg * 290u) >> 8; gb = (gb * 228u) >> 8; }
+                    else { gr = (gr * 228u) >> 8; gg = (gg * 228u) >> 8; gb = (gb * 290u) >> 8; }
+                }
+                px.Red()   = static_cast<unsigned char>(std::min(255u, (unsigned(px.Red()) * gr) >> 8));
+                px.Green() = static_cast<unsigned char>(std::min(255u, (unsigned(px.Green()) * gg) >> 8));
+                px.Blue()  = static_cast<unsigned char>(std::min(255u, (unsigned(px.Blue()) * gb) >> 8));
+                ++px;
             }
             row_it.OffsetY(data, 1);
         }

@@ -145,9 +145,10 @@ enum MenuId {
     IdAspectLast = IdAspectBase + 3,
     IdScaleBase,
     IdScaleLast = IdScaleBase + 6,
+    IdFilterBase,
+    IdFilterLast = IdFilterBase + kVideoFilterCount - 1,
     IdQuickInteger,
     IdQuickCrop,
-    IdQuickSmooth,
     IdQuickBgLayer,
     IdQuickSprLayer,
     IdQuickHud,
@@ -631,7 +632,14 @@ MainFrame::MainFrame(const DesktopLaunchRequest& req)
         settings_.nes_console_model = std::clamp(*req.nes_model, 0, 4);
         settings_.famicom_mode = settings_.nes_console_model == 2;
     }
-    if (req.smooth_filter) settings_.smooth_filter = *req.smooth_filter;
+    if (req.video_filter) {
+        settings_.video_filter = std::clamp(*req.video_filter, 0, kVideoFilterCount - 1);
+        settings_.smooth_filter = (settings_.video_filter == static_cast<int>(VideoFilter::Bilinear));
+    } else if (req.smooth_filter) {
+        settings_.smooth_filter = *req.smooth_filter;
+        settings_.video_filter = *req.smooth_filter ? static_cast<int>(VideoFilter::Bilinear)
+                                                    : static_cast<int>(VideoFilter::Nearest);
+    }
     if (req.integer_scale) settings_.integer_scale = *req.integer_scale;
     if (req.crop_overscan) settings_.crop_overscan = *req.crop_overscan;
     if (req.aspect_ratio) settings_.aspect_ratio = *req.aspect_ratio;
@@ -1005,8 +1013,13 @@ void MainFrame::create_menus() {
         scale_sub->AppendRadioItem(IdScaleBase + s, wxString::Format("%dx Native", s));
     video_menu->AppendSubMenu(scale_sub, "&Maximum Scale");
 
+    auto* filter_sub = new wxMenu;
+    for (int f = 0; f < kVideoFilterCount; ++f) {
+        filter_sub->AppendRadioItem(IdFilterBase + f, video_filter_name(static_cast<VideoFilter>(f)));
+    }
+    video_menu->AppendSubMenu(filter_sub, "Video &Filter");
+
     video_menu->AppendCheckItem(IdQuickInteger, "&Integer Pixel Scaling");
-    video_menu->AppendCheckItem(IdQuickSmooth, "&Bilinear Smooth Filter");
     video_menu->AppendCheckItem(IdQuickCrop, "&Crop Overscan (8px)");
     video_menu->AppendSeparator();
     video_menu->AppendCheckItem(IdQuickBgLayer, "Show &Background Layer");
@@ -1230,6 +1243,13 @@ void MainFrame::create_menus() {
             on_settings_changed(false);
         }, IdScaleBase + s);
     }
+    for (int f = 0; f < kVideoFilterCount; ++f) {
+        Bind(wxEVT_MENU, [this, f](wxCommandEvent&) {
+            settings_.video_filter = f;
+            settings_.smooth_filter = (f == static_cast<int>(VideoFilter::Bilinear));
+            on_settings_changed(false);
+        }, IdFilterBase + f);
+    }
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.integer_scale = e.IsChecked(); on_settings_changed(false); }, IdQuickInteger);
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) {
         settings_.crop_overscan = e.IsChecked();
@@ -1237,7 +1257,6 @@ void MainFrame::create_menus() {
         update_framebuffer_bitmap();
         on_settings_changed(false);
     }, IdQuickCrop);
-    Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.smooth_filter = e.IsChecked(); on_settings_changed(false); }, IdQuickSmooth);
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.show_background = e.IsChecked(); on_settings_changed(false); }, IdQuickBgLayer);
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.show_sprites = e.IsChecked(); on_settings_changed(false); }, IdQuickSprLayer);
     Bind(wxEVT_MENU, [this](wxCommandEvent& e) { settings_.show_hud = e.IsChecked(); on_settings_changed(false); }, IdQuickHud);
@@ -1647,6 +1666,7 @@ void MainFrame::on_settings_changed(bool rescan_library, bool from_settings_wind
         settings_.window_scale != applied_settings_.window_scale ||
         settings_.integer_scale != applied_settings_.integer_scale ||
         settings_.smooth_filter != applied_settings_.smooth_filter ||
+        settings_.video_filter != applied_settings_.video_filter ||
         settings_.overscan_v != applied_settings_.overscan_v ||
         settings_.overscan_h != applied_settings_.overscan_h;
     const bool layers_changed =
@@ -1757,9 +1777,9 @@ void MainFrame::sync_menu_checks() {
     set_chk(IdAutoResumeToggle, settings_.auto_resume_state);
     set_radio(IdAspectBase + std::clamp(settings_.aspect_mode, 0, 3));
     set_radio(IdScaleBase + std::clamp(settings_.window_scale, 0, 6));
+    set_radio(IdFilterBase + std::clamp(settings_.video_filter, 0, kVideoFilterCount - 1));
     set_chk(IdQuickInteger, settings_.integer_scale);
     set_chk(IdQuickCrop, settings_.overscan_v > 0);
-    set_chk(IdQuickSmooth, settings_.smooth_filter);
     set_chk(IdQuickBgLayer, settings_.show_background);
     set_chk(IdQuickSprLayer, settings_.show_sprites);
     set_chk(IdQuickHud, settings_.show_hud);
@@ -3350,6 +3370,7 @@ void MainFrame::build_gl_scene(gl::SceneParams& sc, const wxSize& logical_size, 
     sc.window_scale = settings_.window_scale;
     sc.integer_scale = settings_.integer_scale;
     sc.smooth_filter = settings_.smooth_filter;
+    sc.video_filter = settings_.video_filter;
 
     sc.show_hud = settings_.show_hud;
     if (sc.show_hud) {
@@ -3440,15 +3461,12 @@ void MainFrame::draw_gameplay(wxDC& dc, const wxSize& size) {
     if (draw_x + draw_w < size.x) dc.DrawRectangle(draw_x + draw_w, draw_y, size.x - (draw_x + draw_w), draw_h);
 
     if (pixels.size() >= static_cast<std::size_t>(full_w) * full_h * 4u) {
+        const VideoFilter vf = clamp_video_filter(settings_.video_filter);
         if (frame_dirty_ || scaler_.cached_dst_w != draw_w || scaler_.cached_dst_h != draw_h ||
             scaler_.cached_src_w != src_w || scaler_.cached_src_h != src_h ||
             scaler_.cached_src_x0 != crop_h || scaler_.cached_src_y0 != crop_v ||
-            scaler_.cached_smooth != settings_.smooth_filter) {
-            if (settings_.smooth_filter) {
-                scaler_.blit_bilinear(pixels, full_w, crop_h, src_w, crop_v, src_h, draw_w, draw_h);
-            } else {
-                scaler_.blit_nearest(pixels, full_w, crop_h, src_w, crop_v, src_h, draw_w, draw_h);
-            }
+            scaler_.cached_filter != static_cast<int>(vf)) {
+            scaler_.blit_filtered(vf, pixels, full_w, crop_h, src_w, crop_v, src_h, draw_w, draw_h, frame_dirty_);
             frame_dirty_ = false;
         }
         if (scaler_.bmp.IsOk()) {

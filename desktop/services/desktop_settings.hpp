@@ -26,6 +26,7 @@ struct DesktopSettings {
     int overscan_v{0};
     int overscan_h{0};
     bool smooth_filter{false};
+    int video_filter{0};
     int window_scale{0};
     bool show_background{true};
     bool show_sprites{true};
@@ -120,6 +121,7 @@ struct DesktopLaunchRequest {
     std::optional<bool> famicom;
     std::optional<int> nes_model;
     std::optional<bool> smooth_filter;
+    std::optional<int> video_filter;
     std::optional<bool> integer_scale;
     std::optional<bool> crop_overscan;
     std::optional<bool> aspect_ratio;
