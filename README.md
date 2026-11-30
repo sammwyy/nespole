@@ -104,25 +104,19 @@ Requires **CMake 3.25+** and a **C++20** compiler (`GCC 13+`, `Clang 16+`, or `M
 sudo apt-get install build-essential ninja-build pkg-config libgtk-3-dev libpcre2-dev \
   zlib1g-dev libjpeg-dev libpng-dev libtiff-dev libcurl4-openssl-dev
 
-./scripts/build.sh linux
-./build/linux/nespole
+./build.sh
+./run.sh
 ```
 
-### Windows (MSYS2 MinGW64 or MSVC)
-```sh
-# Git Bash / MSYS2 MinGW64 with Ninja
-./scripts/build.sh windows -DBUILD_SHARED_LIBS=OFF
-```
-```powershell
-# Visual Studio (MSVC)
-cmake -S . -B build/windows -A x64 -DBUILD_SHARED_LIBS=OFF
-cmake --build build/windows --config Release --parallel
-ctest --test-dir build/windows -C Release --output-on-failure
+### Windows (MSVC or MinGW64)
+```bat
+build.cmd
+run.cmd
 ```
 
 ### Emulation Core & Mappers Only (No GUI Dependencies)
 ```sh
-./scripts/build.sh linux --core-only
+./build.sh --core-only --test
 ```
 
 ## License
