@@ -13,6 +13,11 @@ constexpr std::array dmc_periods_pal{0x1d7,0x1cc,0x136,0x185,0x10f,0x1bc,0x074,0
                                      0x0a4,0x18b,0x1e7,0x167,0x0a8,0x071,0x1b1,0x1d5};
 constexpr std::array duty_masks{0x02,0x06,0x1e,0xf9};
 constexpr float pulse_unit = 95.88f / (8128.0f / 15 + 100);
+constexpr auto pulse_table = [] {
+    std::array<float, 31> t{};
+    for (unsigned i = 1; i < t.size(); ++i) t[i] = 95.88f / (8128.0f / float(i) + 100.0f);
+    return t;
+}();
 }
 
 void Apu::Envelope::configure(unsigned v) { period = v & 15; constant = v & 16; loop = v & 32; }
@@ -61,6 +66,7 @@ void Apu::reset(bool preserve_frame_counter_control) {
     dmc_delay_ = dmc_disable_ = 0;
     dmc_irq_ = dmc_request_ = dmc_implicit_ = dmc_arm_implicit_ = dmc_active_ = false;
     dmc_silence_ = true;
+    cached_tnd_key_ = 0xffffffffu;
     samples.clear();
 }
 void Apu::quarter() {
@@ -292,15 +298,38 @@ void Apu::tick(std::uint64_t cycle) {
     }
 }
 
+float Apu::native_output(std::uint8_t native_mute) {
+    const unsigned pulse = (native_mute & 1 ? 0u : pulse_[0].output(true)) +
+                           (native_mute & 2 ? 0u : pulse_[1].output(false));
+    const unsigned tri = native_mute & 4 ? 0u : (tri_phase_ < 16 ? 15u - tri_phase_ : tri_phase_ - 16u);
+    const unsigned noise = (!(native_mute & 8) && noise_length_ && !(noise_lfsr_ & 1)) ? noise_env_.volume() : 0u;
+    const unsigned dmc = native_mute & 16 ? 0u : dmc_level_;
+    const std::uint32_t key = tri | (noise << 4) | (dmc << 8);
+    if (key != cached_tnd_key_) {
+        cached_tnd_key_ = key;
+        const float tnd = float(tri) / 8227.f + float(noise) / 12241.f + float(dmc) / 22638.f;
+        cached_tnd_out_ = tnd ? 159.79f / (1.0f / tnd + 100.0f) : 0.f;
+    }
+    return pulse_table[pulse] + cached_tnd_out_;
+}
+
+bool Apu::sample_due() {
+    const unsigned clock_hz = pal_ ? 1662607u : dendy_ ? 1773448u : 1789773u;
+    const float native = native_output(mute);
+    if (sample_clock_ + 48000u < clock_hz) {
+        sample_clock_ += 48000u;
+        dac_accum_ += native * 48000.f;
+        return false;
+    }
+    const unsigned rem = clock_hz - sample_clock_;
+    completed_native_ = (dac_accum_ + native * float(rem)) / float(clock_hz);
+    sample_clock_ = 48000u - rem;
+    dac_accum_ = native * float(sample_clock_);
+    return true;
+}
+
 void Apu::mix(float expansion, bool console_audio_enabled, bool apu_audio_enabled) {
-    const auto native_mute = apu_audio_enabled ? mute : 0x1f;
-    const auto pulse = float((native_mute & 1 ? 0 : pulse_[0].output(true)) +
-                             (native_mute & 2 ? 0 : pulse_[1].output(false)));
-    const auto tri = native_mute & 4 ? 0.f : float(tri_phase_ < 16 ? 15 - tri_phase_ : tri_phase_ - 16);
-    const auto noise = float(!(native_mute & 8) && noise_length_ && !(noise_lfsr_ & 1) ? noise_env_.volume() : 0);
-    const auto tnd = tri / 8227 + noise / 12241 + (native_mute & 16 ? 0.f : float(dmc_level_)) / 22638;
-    const auto mix = (pulse ? 95.88f / (8128.0f / pulse + 100) : 0) +
-                     (tnd ? 159.79f / (1.0f / tnd + 100) : 0) +
+    const auto mix = (apu_audio_enabled ? completed_native_ : 0.f) +
                      (mute & expansion_mute ? 0.f : expansion * pulse_unit);
     high_pass_ = 0.996f * (high_pass_ + mix - last_mix_);
     last_mix_ = mix;

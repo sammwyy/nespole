@@ -90,6 +90,11 @@ void StateArchive::payload(Nes& n, Layout layout) {
            p.vram_data_, p.read_pipeline_, p.vram_address_, p.pending_data_write_, p.data_write_pending_);
 
     auto& a = n.apu_;
+    const auto accum_bits = std::bit_cast<std::uint32_t>(a.dac_accum_);
+    if (output) {
+        a.pulse_[0].duty = (a.pulse_[0].duty & 0xffffu) | (accum_bits << 16);
+        a.pulse_[1].duty = (a.pulse_[1].duty & 0xffffu) | (accum_bits & 0xffff0000u);
+    }
     const auto envelope = [this](Apu::Envelope& e) {
         fields(e.period, e.divider, e.level, e.start, e.loop, e.constant);
     };
@@ -99,6 +104,10 @@ void StateArchive::payload(Nes& n, Layout layout) {
                pulse.sweep_shift, pulse.sweep_period, pulse.sweep_divider, pulse.sweep_enable,
                pulse.sweep_negate, pulse.sweep_reload);
     }
+    const std::uint32_t restored_accum = (a.pulse_[0].duty >> 16) | (a.pulse_[1].duty & 0xffff0000u);
+    a.pulse_[0].duty &= 0xffffu;
+    a.pulse_[1].duty &= 0xffffu;
+    if (!output) a.dac_accum_ = std::bit_cast<float>(restored_accum);
     envelope(a.noise_env_);
     fields(a.enables_, a.frame_clock_, a.length_reload_, a.frame_reset_, a.pending_4017_, a.block_frame_tick_,
            a.five_step_, a.inhibit_, a.frame_irq_, a.frame_irq_line_, a.clear_frame_irq_,
@@ -109,6 +118,7 @@ void StateArchive::payload(Nes& n, Layout layout) {
            a.dmc_buffer_, a.dmc_delay_, a.dmc_disable_, a.dmc_loop_, a.dmc_irq_enable_,
            a.dmc_irq_, a.dmc_silence_, a.dmc_request_, a.dmc_implicit_, a.dmc_arm_implicit_,
            a.dmc_active_, a.sample_clock_, a.last_mix_, a.high_pass_);
+    if (!output) a.cached_tnd_key_ = 0xffffffffu;
 
     auto& vs = n.vs_;
     if (vs.active()) {

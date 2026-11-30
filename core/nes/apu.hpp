@@ -14,15 +14,7 @@ public:
     static constexpr std::uint8_t expansion_mute = 32;
 
     void tick(std::uint64_t cycle);
-    // Advances the 48 kHz resampler once per cycle after tick; when a sample is due,
-    // mix() adds cartridge audio (APU pulse units) to the native channels and filters it.
-    bool sample_due() {
-        const unsigned clock_hz = pal_ ? 1662607u : dendy_ ? 1773448u : 1789773u;
-        sample_clock_ += 48000;
-        if (sample_clock_ < clock_hz) return false;
-        sample_clock_ -= clock_hz;
-        return true;
-    }
+    bool sample_due();
     void mix(float expansion, bool console_audio_enabled, bool apu_audio_enabled);
     std::uint8_t read_status(std::uint8_t bus);
     std::uint8_t status(std::uint8_t bus) const;
@@ -80,7 +72,12 @@ private:
     unsigned dmc_delay_{}, dmc_disable_{};
     bool dmc_loop_{}, dmc_irq_enable_{}, dmc_irq_{}, dmc_silence_{true};
     bool dmc_request_{}, dmc_implicit_{}, dmc_arm_implicit_{}, dmc_active_{}, pal_{}, dendy_{}, dmc_duplication_{};
+    float native_output(std::uint8_t native_mute);
+
     unsigned sample_clock_{};
+    std::uint32_t cached_tnd_key_{0xffffffffu};
+    float cached_tnd_out_{};
+    float dac_accum_{}, completed_native_{};
     float last_mix_{}, high_pass_{};
 };
 
