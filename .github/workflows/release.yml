@@ -42,6 +42,11 @@ jobs:
           ./scripts/build.sh "${{ matrix.target }}" -DBUILD_SHARED_LIBS=OFF
           if [[ "$RUNNER_OS" == Windows ]]; then
             ctest --test-dir build/windows -C Release --output-on-failure
+            if objdump -p build/windows/nespole.exe | grep -Eiq 'DLL Name:.*(libstdc|libgcc|libwinpthread)'; then
+              echo "Unexpected MinGW runtime DLL dependency in nespole.exe" >&2
+              objdump -p build/windows/nespole.exe | grep -i 'DLL Name:' >&2
+              exit 1
+            fi
           fi
       - name: Package release asset
         shell: bash

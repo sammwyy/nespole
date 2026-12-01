@@ -10,6 +10,8 @@ project(Nespole VERSION "${NESPOLE_VERSION}" LANGUAGES C CXX)
 
 if(MSVC)
     set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+elseif(MINGW)
+    add_link_options(-static)
 endif()
 
 function(nespole_warnings target)
